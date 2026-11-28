@@ -4,6 +4,7 @@ from pathlib import Path
 import json
 import struct
 import zlib
+import subprocess
 from unittest.mock import patch
 from hub import hardware_benchmark as h, local_ai as l, gateway as g
 
@@ -22,6 +23,17 @@ class HardwareTests(unittest.TestCase):
         x=h.cpu_run(2)
         self.assertEqual(x["status"],"PASS");self.assertEqual(len(x["measurements"]),2)
         self.assertEqual(len(x["measurements"][0]["samples"]),3);self.assertGreater(x["two_worker_speedup"],0)
+    def test_cpu_timeout_is_failure(self):
+        with patch.object(h.subprocess,"run",side_effect=subprocess.TimeoutExpired("worker",1)):
+            with self.assertRaises(h.EvidenceFailure):h.cpu_run(2)
+    def test_cpu_workload_deterministic_and_dispersions(self):
+        for name in ("geometry","compression","memory_copy"):
+            self.assertEqual(h.cpu_workload(name,0),h.cpu_workload(name,0))
+            self.assertNotEqual(h.cpu_workload(name,0),h.cpu_workload(name,1))
+        digest,row=h._cpu_measure("geometry",2,2,3)
+        self.assertEqual(len(digest),64)
+        self.assertGreaterEqual(row["mad_seconds"],0)
+        self.assertEqual(len(row["samples"]),3)
     def test_single_cpu_and_invalid_capacity(self):
         self.assertIsNone(h.cpu_run(1)["two_worker_speedup"])
         with self.assertRaises(ValueError):h.cpu_run(0)

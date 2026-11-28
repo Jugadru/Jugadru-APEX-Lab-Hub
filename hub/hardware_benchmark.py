@@ -119,28 +119,101 @@ def baseline():
 def cpu_job(index):
     return hashlib.pbkdf2_hmac("sha256",b"APEX CPU v1",("apex-salt-%d"%index).encode(),ITERATIONS).hex()
 
-def cpu_run(available):
-    o.require(type(available) is int and available>=1,"CPU availability unknown")
-    o.require(hashlib.pbkdf2_hmac("sha256",b"password",b"salt",1).hex()==KAT,"Known-answer test failed")
-    rows=[];reference=None
-    for workers in (1,2):
-        if workers>available:continue
-        samples=[]
-        for _ in range(ROUNDS):
+CPU_WALL_LIMIT=120
+CPU_EXTENDED_WALL_LIMIT=240
+
+def cpu_workload(name,index):
+    """Small deterministic synthetic kernels; not domain physics or game FPS."""
+    if name=="pbkdf2":return cpu_job(index)
+    if name=="geometry":
+        # Fixed affine transforms over a deterministic vertex set; no external assets.
+        digest=hashlib.sha256()
+        for i in range(12000):
+            x=(i%113-index)*0.125;y=(i%97)*0.25;z=(i%53)*0.5
+            digest.update(struct.pack("<ddd",.75*x-.25*y+z,x+.5*y-.5*z,.25*x+y+.75*z))
+        return digest.hexdigest()
+    if name=="compression":
+        raw=(struct.pack("<I",index)+bytes(range(256)))*4096
+        compressed=zlib.compress(raw,6)
+        if zlib.decompress(compressed)!=raw:raise EvidenceFailure("Compression roundtrip failed")
+        return hashlib.sha256(raw).hexdigest()
+    if name=="memory_copy":
+        source=bytes(range(256))*4096
+        target=bytearray(len(source))
+        for _ in range(8):target[:]=source
+        if target!=source:raise EvidenceFailure("Memory copy mismatch")
+        return hashlib.sha256(target+struct.pack("<I",index)).hexdigest()
+    raise ValueError("Unknown CPU workload")
+
+def _cpu_measure(name,workers,jobs,rounds):
+    expected=[cpu_workload(name,i) for i in range(jobs)]
+    reference=g.sha_json(expected)
+    samples=[]
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        # Warm up actual worker pool, not part of timed samples.
+        if list(pool.map(lambda i:cpu_workload(name,i),range(jobs)))!=expected:
+            raise EvidenceFailure("CPU warmup output mismatch")
+        for _ in range(rounds):
             begin=time.perf_counter();cpu_begin=time.process_time()
-            with ThreadPoolExecutor(max_workers=workers) as pool:result=list(pool.map(cpu_job,range(JOBS)))
+            result=list(pool.map(lambda i:cpu_workload(name,i),range(jobs)))
             elapsed=time.perf_counter()-begin;cpu_elapsed=time.process_time()-cpu_begin
-            o.require(math.isfinite(elapsed) and 0<elapsed<=120 and cpu_elapsed>=0,"Invalid CPU measurement")
-            digest=g.sha_json(result)
-            if reference is None:reference=digest
-            o.require(digest==reference,"Deterministic result changed")
-            samples.append({"wall_seconds":elapsed,"process_cpu_seconds":cpu_elapsed,"jobs_per_second":JOBS/elapsed})
-        med=statistics.median(x["wall_seconds"] for x in samples)
-        rows.append({"workers":workers,"samples":samples,"median_seconds":med,"median_jobs_per_second":JOBS/med})
-    return {"status":"PASS","workload":"PBKDF2-HMAC-SHA256","iterations_per_job":ITERATIONS,"jobs_per_sample":JOBS,
-            "rounds":ROUNDS,"result_sha256":reference,"measurements":rows,
-            "two_worker_speedup":rows[0]["median_seconds"]/rows[1]["median_seconds"] if len(rows)==2 else None,
-            "scope":"fixed CPU crypto workload, not universal CPU score"}
+            if not (math.isfinite(elapsed) and 0<elapsed<=120 and math.isfinite(cpu_elapsed) and cpu_elapsed>=0):
+                raise EvidenceFailure("Invalid CPU measurement")
+            if result!=expected:raise EvidenceFailure("Deterministic result changed")
+            samples.append({"wall_seconds":elapsed,"process_cpu_seconds":cpu_elapsed,"jobs_per_second":jobs/elapsed})
+    med=statistics.median(x["wall_seconds"] for x in samples)
+    return reference,{"workers":workers,"samples":samples,"median_seconds":med,
+            "median_jobs_per_second":jobs/med,"mad_seconds":statistics.median(abs(x["wall_seconds"]-med) for x in samples)}
+
+def _cpu_run(available,extended):
+    o.require(type(available) is int and available>=1 and type(extended) is bool,"CPU availability unknown")
+    if hashlib.pbkdf2_hmac("sha256",b"password",b"salt",1).hex()!=KAT:
+        raise EvidenceFailure("Known-answer test failed")
+    workers=[n for n in ((1,2,4,8) if extended else (1,2)) if n<=available]
+    jobs=16 if extended else JOBS
+    rounds=5 if extended else ROUNDS
+    names=("pbkdf2","geometry","compression","memory_copy") if extended else ("pbkdf2",)
+    workloads={}
+    for name in names:
+        rows=[];reference=None
+        for n in workers:
+            digest,row=_cpu_measure(name,n,jobs,rounds)
+            if reference is not None and digest!=reference:raise EvidenceFailure("CPU result changed")
+            reference=digest;rows.append(row)
+        for row in rows:
+            row["speedup"]=rows[0]["median_seconds"]/row["median_seconds"]
+            row["parallel_efficiency"]=row["speedup"]/row["workers"]
+        workloads[name]={"result_sha256":reference,"measurements":rows}
+    legacy=workloads["pbkdf2"]
+    return {"status":"PASS","workload":"PBKDF2-HMAC-SHA256","iterations_per_job":ITERATIONS,"jobs_per_sample":jobs,
+            "rounds":rounds,"result_sha256":legacy["result_sha256"],"measurements":legacy["measurements"],
+            "two_worker_speedup":legacy["measurements"][1]["speedup"] if len(workers)>=2 else None,
+            "extended_workloads":workloads if extended else None,"warmup":True,
+            "scope":"synthetic CPU workloads, not domain simulation, memory bandwidth or universal CPU score"}
+
+def cpu_run(available,extended=False):
+    """Isolate the fixed worker in a killable subprocess with a real wall deadline."""
+    o.require(type(available) is int and available>=1 and type(extended) is bool,"CPU availability unknown")
+    deadline=CPU_EXTENDED_WALL_LIMIT if extended else CPU_WALL_LIMIT
+    # Fixed code only; input is validated numeric/boolean data, no user command.
+    script=("import json,resource,sys; "
+            "resource.setrlimit(resource.RLIMIT_CORE,(0,0)); "
+            "resource.setrlimit(resource.RLIMIT_AS,(536870912,536870912)); "
+            "from hub.hardware_benchmark import _cpu_run; "
+            "print(json.dumps(_cpu_run(int(sys.argv[1]),sys.argv[2]=='1'),allow_nan=False))")
+    try:
+        p=subprocess.run([sys.executable,"-B","-c",script,str(min(available,8)),"1" if extended else "0"],
+            cwd=FIXTURE.parent.parent,env={"PATH":os.defpath,"LANG":"C.UTF-8"},
+            stdin=subprocess.DEVNULL,capture_output=True,timeout=deadline,check=False)
+    except subprocess.TimeoutExpired as exc:
+        raise EvidenceFailure("CPU wall deadline exceeded") from exc
+    if p.returncode!=0:raise EvidenceFailure("CPU worker failed")
+    o.require(0<len(p.stdout)<=262144,"Invalid CPU worker output")
+    data=json.loads(p.stdout,object_pairs_hook=o.unique_object)
+    o.require(data["status"]=="PASS" and data["measurements"],"Invalid CPU worker receipt")
+    data["limits"]={"wall_seconds":deadline,"address_space_bytes":536870912,
+                    "scope":"CPU subprocess only; no machine-wide or GPU isolation"}
+    return data
 
 class EvidenceFailure(ValueError):
     """An executed acceptance check failed."""
@@ -306,7 +379,7 @@ class Suite:
                 with self.store.lock(rc.LOCK_ID):
                     if stage=="baseline":result=baseline()
                     elif stage=="cpu":
-                        base=baseline();result=cpu_run(base["identity"]["affinity_threads"])
+                        base=baseline();result=cpu_run(base["identity"]["affinity_threads"],kw.get("extended",False))
                         result["baseline"]=base
                     elif stage=="blender":
                         base=baseline();o.require(base["snapshot"]["ram"].get("effective_available_bytes",0)>=2*1024**3
@@ -352,7 +425,7 @@ class Suite:
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument("--registry",type=Path,required=True)
     s=p.add_subparsers(dest="stage",required=True)
-    s.add_parser("baseline");s.add_parser("cpu")
+    s.add_parser("baseline");s.add_parser("cpu").add_argument("--extended",action="store_true")
     for name in ("gpu","godot","blender"):
         q=s.add_parser(name);q.add_argument("--runtime",type=Path);q.add_argument("--runtime-sha256")
         q.add_argument("--trusted-runtime",action="store_true")

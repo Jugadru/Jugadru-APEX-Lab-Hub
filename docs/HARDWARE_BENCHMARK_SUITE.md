@@ -43,3 +43,7 @@ Schema-2 receipts bind source revision/cleanliness and script hashes. Failed acc
 ### Candidate hardware observation repair (unreleased)
 
 Visible cgroup v2 CPU quota, affinity topology, selected instruction flags, CPU frequency/cache, DRM PCI vendor/device discovery and optional NVIDIA temperature, power and clock counters are recorded. Missing counters remain null. Exact normalized adapter name and unique PCI candidate distinguish duplicate GPU names; this is not a renderer-to-PCI proof. The physical GPU stage remains INCONCLUSIVE until process-attributed evidence exists, even if whole-device observation is PASS. No automatic GPU workload or offload certification.
+
+### Candidate CPU worker repair (unreleased)
+
+Default CPU profile retains the original four PBKDF2 jobs, three measured repetitions and one/two workers. Worker pools are warmed, MAD and parallel efficiency recorded. A fixed subprocess enforces a 120-second wall deadline (240 for extended) and a 512 MiB virtual address-space ceiling; this is not a whole-machine limit. `cpu --extended` adds synthetic affine geometry, lossless compression and memory-copy kernels, 16 jobs, five samples and up to eight affinity-eligible threads. This does not replace domain benchmarks, measure RAM bandwidth independently or imply efficient GIL-bound parallelism. Extended mode is opt-in.

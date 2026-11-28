@@ -6,6 +6,7 @@
 - Persist sanitized failed/blocked suite attempts and bind receipts to checkout/script provenance.
 - Distinguish visible CPU quotas, topology and DRM devices; tolerate partial NVIDIA counters and reject ambiguous adapter matching.
 - Whole-device GPU observations no longer certify process-specific physical GPU performance.
+- Isolate CPU worker with hard wall deadline and address-space limit; warm-up, dispersion and optional bounded synthetic workloads.
 - Native physical validation still pending.
 
 ## 3.2.5 — Hardware benchmark suite (3.2.0–3.2.5)

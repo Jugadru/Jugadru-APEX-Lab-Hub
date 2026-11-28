@@ -17,6 +17,7 @@ if stage=="cpu":
     a=cli(state,"baseline");b=cli(state,"cpu")
     assert a["result"]["status"]==b["result"]["status"]=="PASS" and b["result"]["measurements"]
     assert cli(state,"verify",b["id"])==b
+    assert b["result"]["warmup"] and b["result"]["limits"]["address_space_bytes"]==536870912
     persist("baseline",{"status":"PASS","report":a});persist("cpu",{"status":"PASS","report":b})
     print("REAL_HARDWARE_BASELINE_CPU_PASS",sha,"HOSTED_CPU")
 elif stage=="blender":
