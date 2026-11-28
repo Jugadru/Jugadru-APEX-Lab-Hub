@@ -1,0 +1,67 @@
+import tempfile
+import unittest
+from pathlib import Path
+import json
+import struct
+from unittest.mock import patch
+from hub import hardware_benchmark as h, local_ai as l, gateway as g
+
+def blender_marker():
+    return {"schema":1,"version":[5,3,0],"engine":"CYCLES","device":"CPU","mesh_objects":17,
+            "triangles":15362,"resolution":[128,128],"samples":8,"threads":2,"setup_seconds":.1,"render_seconds":.2}
+
+class HardwareTests(unittest.TestCase):
+    def test_actual_cpu_known_answer(self):
+        x=h.cpu_run(2)
+        self.assertEqual(x["status"],"PASS");self.assertEqual(len(x["measurements"]),2)
+        self.assertEqual(len(x["measurements"][0]["samples"]),3);self.assertGreater(x["two_worker_speedup"],0)
+    def test_single_cpu_and_invalid_capacity(self):
+        self.assertIsNone(h.cpu_run(1)["two_worker_speedup"])
+        with self.assertRaises(ValueError):h.cpu_run(0)
+    def test_baseline(self):
+        x=h.baseline();self.assertIn(x["status"],("PASS","INCONCLUSIVE"))
+        self.assertEqual(x["identity_sha256"],g.sha_json(x["identity"]))
+    def test_blender_marker_and_png(self):
+        with tempfile.TemporaryDirectory() as t:
+            p=Path(t)/"render.png";p.write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"+struct.pack(">II",128,128)+b"x"*20)
+            self.assertEqual(h.blender_accept(blender_marker(),p),blender_marker())
+            for bad in ({"device":"GPU"},{"version":[4,5,0]},{"render_seconds":float("nan")}):
+                with self.assertRaises(ValueError):h.blender_accept({**blender_marker(),**bad},p)
+            p.write_bytes(b"not png")
+            with self.assertRaises(ValueError):h.blender_accept(blender_marker(),p)
+    def test_gpu_software_not_physical(self):
+        row={"state":"PASS","id":"a"*32,"mode":"software","gpu":{"classification":"SOFTWARE","matched_device_samples":0,
+             "peak_device_utilization_pct":None},"hardware":{"adapter":"llvmpipe"},"metrics":{},"cpu":{}}
+        with self.assertRaises(ValueError):h.godot_result(row,True)
+        row["mode"]="render"
+        self.assertEqual(h.godot_result(row,True)["status"],"INCONCLUSIVE")
+        row["gpu"]={"classification":"NVIDIA_OBSERVED","matched_device_samples":1,"peak_device_utilization_pct":20}
+        row["hardware"]["adapter"]="NVIDIA GeForce GTX 1650"
+        self.assertTrue(h.godot_result(row,True)["reference_gtx1650"])
+        row["gpu"]["peak_device_utilization_pct"]=0
+        self.assertEqual(h.godot_result(row,True)["status"],"INCONCLUSIVE")
+    def test_runtime_timing_optional(self):
+        self.assertIsNone(l.timing(b"synthetic"))
+        raw=b"llama_perf_context_print: eval time = 1000.00 ms / 50 runs (20 ms per token)\n"
+        self.assertEqual(l.timing(raw)["eval_runs_per_second"],50)
+        self.assertIsNone(l.timing(raw+raw))
+        self.assertIsNone(l.timing(raw.replace(b"50 runs",b"300 runs")))
+    def test_persist_and_tamper(self):
+        with tempfile.TemporaryDirectory() as t:
+            x=h.Suite(Path(t)/"registry");r=x.run("baseline")
+            self.assertEqual(x.verify(r["id"]),r)
+            with x.store.connect() as db:
+                db.execute("UPDATE hardware_reports SET snapshot=? WHERE id=?",(json.dumps({**r,"promotion_authorized":True}),r["id"]))
+            with self.assertRaises(ValueError):x.verify(r["id"])
+    def test_resource_lock(self):
+        with tempfile.TemporaryDirectory() as t:
+            x=h.Suite(Path(t)/"registry")
+            with x.store.lock(h.rc.LOCK_ID):
+                with self.assertRaises(ValueError):x.run("cpu")
+    def test_blender_missing_runtime(self):
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t);work=root/"work";work.mkdir()
+            with self.assertRaises(OSError):h.blender_run(root,work,root/"missing","0"*64)
+    def test_ai_rejects_nonlocal_response(self):
+        with patch.object(h.av,"review",return_value={"provider":"chatgpt","integrity":"PASS"}):
+            with self.assertRaises(ValueError):h.ai_result(Path("/unused"),"a"*32)

@@ -1,0 +1,242 @@
+"""3.2.0–3.2.5 bounded hardware measurements, not automatic promotion or hardware certification."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import platform
+import sqlite3
+import statistics
+import struct
+import subprocess
+import sys
+import time
+import uuid
+from . import benchmark as godot, graphics as gr, resource_control as rc, local_ai, ai_validation as av
+from . import ai_gateway, gateway as g, orchestrator as o
+from .registry import Registry, encode, ident, now
+
+STAGES={"baseline":"3.2.0","cpu":"3.2.1","gpu":"3.2.2","blender":"3.2.3","godot":"3.2.4","ai":"3.2.5"}
+FIXTURE=Path(__file__).resolve().with_name("blender_benchmark_fixture.py")
+LOCK="3c62599d352c44189885463d447737f0"
+ITERATIONS=100000
+ROUNDS=3
+JOBS=4
+# A standard known-answer vector for PBKDF2-HMAC-SHA256 (one iteration).
+KAT="120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b"
+
+def baseline():
+    snap=rc.probe()
+    devices=godot.nvidia()
+    cpu_model=None
+    try:
+        with Path("/proc/cpuinfo").open(encoding="utf-8",errors="replace") as f:
+            for line in f:
+                if line.startswith("model name") and ":" in line:
+                    cpu_model=godot.label(line.split(":",1)[1].strip()[:160]);break
+    except (OSError,ValueError):pass
+    identity={"architecture":platform.machine(),"kernel":platform.release(),"python":platform.python_version(),
+              "cpu_model":cpu_model,"logical_cpus":os.cpu_count(),"affinity_threads":snap["cpu"].get("affinity_threads"),
+              "ram_total_bytes":snap["ram"].get("total_bytes"),
+              "nvidia":[{"name":d["name"],"driver":d["driver"],"vram_total_mib":d["vram_total_mib"]} for d in devices]}
+    return {"status":"PASS" if snap["cpu"]["status"]==snap["ram"]["status"]=="OBSERVED" else "INCONCLUSIVE",
+            "identity":identity,"identity_sha256":g.sha_json(identity),"snapshot":snap,
+            "nvidia_telemetry":devices,"scope":"observed host or container; no hardware ownership assertion"}
+
+def cpu_job(index):
+    return hashlib.pbkdf2_hmac("sha256",b"APEX CPU v1",("apex-salt-%d"%index).encode(),ITERATIONS).hex()
+
+def cpu_run(available):
+    o.require(type(available) is int and available>=1,"CPU availability unknown")
+    o.require(hashlib.pbkdf2_hmac("sha256",b"password",b"salt",1).hex()==KAT,"Known-answer test failed")
+    rows=[];reference=None
+    for workers in (1,2):
+        if workers>available:continue
+        samples=[]
+        for _ in range(ROUNDS):
+            begin=time.perf_counter();cpu_begin=time.process_time()
+            with ThreadPoolExecutor(max_workers=workers) as pool:result=list(pool.map(cpu_job,range(JOBS)))
+            elapsed=time.perf_counter()-begin;cpu_elapsed=time.process_time()-cpu_begin
+            o.require(math.isfinite(elapsed) and 0<elapsed<=120 and cpu_elapsed>=0,"Invalid CPU measurement")
+            digest=g.sha_json(result)
+            if reference is None:reference=digest
+            o.require(digest==reference,"Deterministic result changed")
+            samples.append({"wall_seconds":elapsed,"process_cpu_seconds":cpu_elapsed,"jobs_per_second":JOBS/elapsed})
+        med=statistics.median(x["wall_seconds"] for x in samples)
+        rows.append({"workers":workers,"samples":samples,"median_seconds":med,"median_jobs_per_second":JOBS/med})
+    return {"status":"PASS","workload":"PBKDF2-HMAC-SHA256","iterations_per_job":ITERATIONS,"jobs_per_sample":JOBS,
+            "rounds":ROUNDS,"result_sha256":reference,"measurements":rows,
+            "two_worker_speedup":rows[0]["median_seconds"]/rows[1]["median_seconds"] if len(rows)==2 else None,
+            "scope":"fixed CPU crypto workload, not universal CPU score"}
+
+def blender_accept(data,png):
+    o.require(isinstance(data,dict) and set(data)=={"schema","version","engine","device","mesh_objects","triangles",
+        "resolution","samples","threads","setup_seconds","render_seconds"} and type(data["schema"]) is int and data["schema"]==1,
+        "Invalid Blender marker")
+    o.require(isinstance(data["version"],list) and len(data["version"])==3 and data["version"][:2]==[5,3]
+        and all(type(x) is int and x>=0 for x in data["version"]) and data["engine"]=="CYCLES" and data["device"]=="CPU"
+        and data["mesh_objects"]==17 and type(data["triangles"]) is int and 1000<=data["triangles"]<=100000
+        and data["resolution"]==[128,128] and data["samples"]==8 and data["threads"]==2,"Unexpected Blender configuration")
+    o.require(all(type(data[k]) in (int,float) and math.isfinite(data[k]) and 0<data[k]<=120
+                  for k in ("setup_seconds","render_seconds")),"Invalid Blender timings")
+    o.require(png.is_file() and png.resolve()==png and 33<png.stat().st_size<=gr.MAX_ASSET,"Missing PNG evidence")
+    with png.open("rb") as f:head=f.read(24)
+    o.require(head[:8]==b"\x89PNG\r\n\x1a\n" and head[8:16]==b"\x00\x00\x00\rIHDR" and
+              struct.unpack(">II",head[16:24])==(128,128),"Invalid PNG header/dimensions")
+    return data
+
+def blender_run(root,work,binary,expected):
+    runtime=gr.executable(binary,expected,(root,FIXTURE.parent.parent))
+    script_hash=o.digest(FIXTURE)
+    version,_,_=godot.run_process([str(runtime),"--version"],work,work,"version","headless")
+    first=version.splitlines()[0]
+    o.require(first.startswith("Blender 5.3."),"Reviewed Blender 5.3 required")
+    output,process,_=godot.run_process([str(runtime),"--background","--factory-startup","--disable-autoexec",
+        "--python-exit-code","2","--python",str(FIXTURE),"--",str(work/"render.png")],work,work,"blender","headless")
+    markers=[x[len("APEX_BLENDER_BENCHMARK "):] for x in output.splitlines() if x.startswith("APEX_BLENDER_BENCHMARK ")]
+    o.require(len(markers)==1,"Missing or duplicate Blender marker")
+    data=blender_accept(json.loads(markers[0],object_pairs_hook=o.unique_object),work/"render.png")
+    o.require(o.digest(runtime)==expected and o.digest(FIXTURE)==script_hash,"Runtime or fixture changed")
+    return {"status":"PASS","runtime_sha256":expected,"fixture_sha256":script_hash,"runtime_version":godot.label(first),
+            "metrics":data,"process":process,"evidence":[gr.file_evidence(work,n,gr.MAX_ASSET) for n in
+                 ("version.log","version.metrics","blender.log","blender.metrics","render.png")],
+            "scope":"fixed CPU Cycles render; not GPU, complex asset or game performance"}
+
+def godot_result(row,physical=False):
+    o.require(row["state"]=="PASS","Verified Godot benchmark required")
+    if physical:
+        o.require(row["mode"]=="render","Physical path requires render mode")
+        gpu=row["gpu"];adapter=row["hardware"]["adapter"]
+        observed=(gpu["classification"]=="NVIDIA_OBSERVED" and gpu["matched_device_samples"]>0
+                  and gpu["peak_device_utilization_pct"] is not None and gpu["peak_device_utilization_pct"]>0)
+        status="PASS" if observed else "INCONCLUSIVE"
+        return {"status":status,"benchmark_id":row["id"],"benchmark_sha256":g.sha_json(row),
+                "gpu":gpu,"adapter":adapter,"reference_gtx1650":observed and "gtx 1650" in adapter.lower(),
+                "metrics":row["metrics"],"process":row["cpu"],
+                "scope":"rendered workload and matched whole-device NVIDIA telemetry; not proof of user's physical machine or per-process GPU time"}
+    return {"status":"PASS","benchmark_id":row["id"],"benchmark_sha256":g.sha_json(row),"mode":row["mode"],
+            "metrics":row["metrics"],"process":row["cpu"],"gpu":row["gpu"],"hardware":row["hardware"],
+            "runtime_sha256":row["godot_sha256"],"fixture_sha256":row["fixture_sha256"],
+            "scope":"isolated Godot scene, not full APEX race"}
+
+def ai_result(root,sid):
+    # Reuse existing approved case and integrity validator; never invoke a model by reading a result.
+    report=av.review(root,"advisory",sid)
+    o.require(report["provider"]=="local_ai" and report["integrity"]=="PASS","Recorded local AI required")
+    q=ai_gateway.Advisory(root).get(sid);binding=q["plan"]["local_runtime"];metrics=q["local_run"]
+    o.require(g.sha_json(q)==report["source_snapshot_sha256"],"AI source changed during read")
+    admission=q["resource_admission"]
+    o.require(admission["receipt_sha256"]==g.sha_json({k:x for k,x in admission.items() if k!="receipt_sha256"}) and
+              admission==rc.admit(binding,admission["snapshot"],admission["usage_before_claim"]) and admission["status"]=="PASS",
+              "Invalid resource receipt")
+    o.require(metrics["hub_paid_model_calls"]==0 and type(metrics["elapsed_seconds"]) in (int,float)
+              and math.isfinite(metrics["elapsed_seconds"]) and metrics["elapsed_seconds"]>=0
+              and type(metrics["output_bytes"]) is int and 0<metrics["output_bytes"]<=local_ai.MAX_LOG,"Invalid inference metrics")
+    return {"status":"PASS","case_id":sid,"case_sha256":g.sha_json(q),"context_sha256":g.sha_json(q["plan"]["context"]),
+            "binding":binding,"resource_receipt_sha256":admission["receipt_sha256"],"elapsed_seconds":metrics["elapsed_seconds"],
+            "output_bytes":metrics["output_bytes"],"output_sha256":metrics["output_sha256"],
+            "runtime_timing":metrics.get("runtime_timing"),"model_identity_verified":False,"gpu_usage_verified":False,
+            "hub_paid_model_calls":0,"scope":"trusted runtime response completion; not independent proof of real model inference or generated tokens"}
+
+class Suite:
+    def __init__(self,root):
+        self.store=Registry(root)
+        with self.store.connect() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS hardware_reports (id TEXT PRIMARY KEY,snapshot TEXT NOT NULL)")
+    def record(self,stage,result,sid=None):
+        o.require(stage in STAGES and result["status"] in ("PASS","INCONCLUSIVE","BLOCKED","NOT_RUN"),"Invalid stage result")
+        row={"schema":1,"id":sid or uuid.uuid4().hex,"version":STAGES[stage],"stage":stage,"at":now(),
+             "result":result,"promotion_authorized":False,"physical_user_hardware_certified":False}
+        row["report_sha256"]=g.sha_json(row)
+        with self.store.connect() as db:db.execute("INSERT INTO hardware_reports VALUES (?,?)",(ident(row["id"]),encode(row)))
+        return row
+    def run(self,stage,**kw):
+        o.require(stage in STAGES,"Unknown stage")
+        sid=uuid.uuid4().hex
+        # Same registry resource lock as local AI; Godot also retains its own benchmark lock.
+        with self.store.lock(LOCK):
+            if stage=="ai":
+                # Underlying local-run owns resource lock and exact approval/one-shot accounting.
+                case=kw["case_id"]
+                if kw.get("runtime") is not None:
+                    q=ai_gateway.Advisory(self.store.root).run_local(case,kw["plan_sha256"],kw["runtime"],kw["model"])
+                    o.require(q["state"]=="RECORDED","Local inference did not finish")
+                result=ai_result(self.store.root,case)
+            else:
+                with self.store.lock(rc.LOCK_ID):
+                    if stage=="baseline":result=baseline()
+                    elif stage=="cpu":
+                        base=baseline();result=cpu_run(base["identity"]["affinity_threads"])
+                        result["baseline"]=base
+                    elif stage=="blender":
+                        base=baseline();o.require(base["snapshot"]["ram"].get("effective_available_bytes",0)>=2*1024**3
+                            and (base["identity"]["affinity_threads"] or 0)>=2,"Blender headroom unavailable")
+                        work=self.store.root/("hardware-"+sid);work.mkdir(mode=0o700)
+                        result=blender_run(self.store.root,work,kw["runtime"],kw["runtime_sha256"])
+                        result["baseline"]=base
+                    else:
+                        base=baseline();o.require(base["snapshot"]["ram"].get("effective_available_bytes",0)>=1024**3,
+                            "Godot headroom unavailable")
+                        b=godot.Bench(self.store.root)
+                        if kw.get("benchmark_id"):
+                            q=b.verify(kw["benchmark_id"])
+                        else:
+                            mode="render" if stage=="gpu" else kw["mode"]
+                            q=b.run(kw["runtime"],kw["runtime_sha256"],mode,kw["profile"],kw["samples"])
+                            o.require(q["state"]=="PASS","Godot benchmark did not finish")
+                            q=b.verify(q["id"])
+                        result=godot_result(q,stage=="gpu")
+                        # For imported evidence, present baseline is not the original benchmark host.
+                        result["baseline_at_review"]=base
+            return self.record(stage,result,sid)
+    def verify(self,sid):
+        with self.store.connect() as db:
+            x=db.execute("SELECT snapshot FROM hardware_reports WHERE id=?",(ident(sid),)).fetchone()
+        o.require(x is not None,"Unknown hardware report")
+        row=json.loads(x["snapshot"]);result=row["result"]
+        o.require(row["id"]==sid and row["version"]==STAGES[row["stage"]] and
+                  row["report_sha256"]==g.sha_json({k:x for k,x in row.items() if k!="report_sha256"}),"Hardware report digest mismatch")
+        if row["stage"]=="blender":
+            work=self.store.root/("hardware-"+sid)
+            for e in result["evidence"]:o.require(gr.file_evidence(work,e["path"],gr.MAX_ASSET)==e,"Blender evidence changed")
+        elif row["stage"] in ("godot","gpu"):
+            b=godot.Bench(self.store.root).verify(result["benchmark_id"])
+            o.require(g.sha_json(b)==result["benchmark_sha256"],"Godot evidence changed")
+        elif row["stage"]=="ai":
+            o.require(ai_result(self.store.root,result["case_id"])==result,"AI evidence changed")
+        return row
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument("--registry",type=Path,required=True)
+    s=p.add_subparsers(dest="stage",required=True)
+    s.add_parser("baseline");s.add_parser("cpu")
+    for name in ("gpu","godot","blender"):
+        q=s.add_parser(name);q.add_argument("--runtime",type=Path);q.add_argument("--runtime-sha256")
+        q.add_argument("--trusted-runtime",action="store_true")
+        if name!="blender":
+            q.add_argument("--benchmark-id");q.add_argument("--profile",choices=sorted(godot.PROFILES),default="eco")
+            q.add_argument("--samples",type=int,choices=sorted(godot.SAMPLES),default=120)
+            q.add_argument("--mode",choices=sorted(godot.MODES),default="headless")
+    q=s.add_parser("ai");q.add_argument("--case-id",required=True);q.add_argument("--runtime",type=Path)
+    q.add_argument("--model",type=Path);q.add_argument("--plan-sha256");q.add_argument("--trusted-runtime",action="store_true")
+    s.add_parser("verify").add_argument("id")
+    a=p.parse_args()
+    try:
+        h=Suite(a.registry);kw=vars(a).copy()
+        if a.stage=="verify":out=h.verify(a.id)
+        else:
+            kw.pop("registry");kw.pop("stage")
+            if a.stage in ("gpu","godot","blender"):
+                existing=kw.get("benchmark_id")
+                o.require((existing and not a.runtime and not a.runtime_sha256) or
+                    (not existing and a.runtime and a.runtime_sha256 and a.trusted_runtime),"Bind reviewed runtime or existing benchmark")
+            if a.stage=="ai":
+                parts=(a.runtime,a.model,a.plan_sha256)
+                o.require(not any(parts) or (all(parts) and a.trusted_runtime),"Complete trusted local AI binding required")
+            out=h.run(a.stage,**kw)
+        print(json.dumps(out,indent=2,ensure_ascii=True));return 0 if out["result"]["status"]=="PASS" else 1
+    except (ValueError,OSError,TypeError,KeyError,AttributeError,IndexError,sqlite3.Error,subprocess.SubprocessError):
+        print("APEX_HARDWARE_BENCHMARK_BLOCKED",file=sys.stderr);return 2
+if __name__=="__main__":raise SystemExit(main())

@@ -1,5 +1,6 @@
 """Bounded operator-bound llama-completion adapter; no download or service."""
 import hashlib
+import math
 import os
 from pathlib import Path
 import re
@@ -77,6 +78,17 @@ def limits():
     # Per-process CPU-time ceiling; wall deadline and process group cleanup remain separate.
     resource.setrlimit(resource.RLIMIT_CPU,(240,241))
 
+def timing(raw):
+    # Optional llama.cpp stderr telemetry; never infer tokens from characters.
+    text=raw.decode("utf-8",errors="replace")
+    pattern=r"(?m)^[^\n]*?:\s+eval time\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*ms\s*/\s*([0-9]+)\s*runs?\s*\("
+    matches=re.findall(pattern,text)
+    if len(matches)!=1:return None
+    milliseconds=float(matches[0][0]);runs=int(matches[0][1])
+    if not math.isfinite(milliseconds) or not 0<milliseconds<=120000 or not 1<=runs<=256:return None
+    return {"eval_ms":milliseconds,"eval_runs":runs,"eval_runs_per_second":runs*1000/milliseconds,
+            "scope":"runtime-reported eval runs; not independently verified generated token count"}
+
 def infer(executable,model,binding,context):
     check_binding(binding);check_context(context)
     # Caller already checked binding before claim; check again immediately before launch.
@@ -109,4 +121,4 @@ def infer(executable,model,binding,context):
         return text,{"runtime_sha256":binding["runtime"]["sha256"],"model_sha256":binding["model"]["sha256"],
             "profile":binding["profile"],"elapsed_seconds":elapsed,"output_sha256":hashlib.sha256(raw).hexdigest(),
             "output_bytes":len(raw),"gpu_usage_verified":False,"model_identity_verified":False,
-            "network_sandbox":False,"hub_paid_model_calls":0}
+            "network_sandbox":False,"hub_paid_model_calls":0,"runtime_timing":timing(errors)}

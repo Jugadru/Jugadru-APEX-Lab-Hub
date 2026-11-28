@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.2.5 — Hardware benchmark suite (3.2.0–3.2.5)
+
+- 3.2.0: Linux hardware baseline, CPU affinity/RAM/cgroup/NVIDIA observation.
+- 3.2.1: repeated deterministic CPU PBKDF2 workload with one/two workers.
+- 3.2.2: physical NVIDIA render observation using the existing isolated Godot benchmark; no software or headless substitution.
+- 3.2.3: fixed Blender 5.3 CPU Cycles scene, geometry and PNG evidence.
+- 3.2.4: verified Godot headless/software/render benchmark reuse, frame percentiles and process metrics.
+- 3.2.5: approved local AI inference measurement, existing admission and one-shot lifecycle, optional runtime-reported token timing.
+- Unified private report registry, per-stage receipts and bounded execution; actual physical measurements are separate from hosted CI.
+
 ## 3.1.9 — External AI Integration Audit
 
 - Read-only single-transaction audit of a reviewed three-provider collaboration, delegation/bridge/Builder histories, response validation, local resource receipt and optional declared memory. Distinguish contractual integrity from operational readiness; physical GPU and real model tests remain NOT_RUN.

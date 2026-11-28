@@ -351,6 +351,15 @@ jobs:
       - name: Run real isolated Godot benchmark
         working-directory: hub
         run: xvfb-run -a -s "-screen 0 1920x1080x24" python3 -B -m tests_benchmark_smoke
+      - name: Run hardware baseline and CPU benchmark smoke
+        working-directory: hub
+        run: python3 -B -m tests_hardware_benchmark_smoke cpu
+      - name: Run Blender benchmark contract smoke
+        working-directory: hub
+        run: python3 -B -m tests_hardware_benchmark_smoke blender
+      - name: Run GPU Godot and local AI benchmark evidence smoke
+        working-directory: hub
+        run: python3 -B -m tests_hardware_benchmark_smoke integrations
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: Jugadru/APEX-Foundation
