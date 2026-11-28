@@ -55,3 +55,7 @@ Default CPU profile retains the original four PBKDF2 jobs, three measured repeti
 ### Candidate inference observation repair (unreleased)
 
 The existing one-shot approved runtime now records optional runtime-declared prompt timing and layer offload plus observed runtime-PID RSS and first observed stdout timestamp. Missing values remain null. This is not independent tokenization, true TTFT, physical GPU proof, a process-tree memory ceiling, or an actual GGUF run. Legacy cases omit new keys and retain their old evidence projection.
+
+### Candidate resource and recovery repair (unreleased)
+
+Native Blender/Godot stage accepts optional `--address-space-mib` (512–65536), using OS `prlimit` before the runtime. It limits each process virtual address space, not aggregate physical RAM or VRAM, and can block graphics drivers that map large address spaces. No silent fallback; omit the option for original behavior. Native comparisons reject unequal requested address-space limits. Each admitted suite attempt is journaled before work; `attempts` lists recent attempts, `recover ID` marks interrupted attempts BLOCKED without rerun after acquiring their lock. Storage failure can still prevent persistence. Existing per-registry locks remain; no machine-wide enforcement or personal runner is installed.

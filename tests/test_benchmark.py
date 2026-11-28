@@ -53,6 +53,12 @@ class BenchmarkTests(unittest.TestCase):
         self.assertAlmostEqual(b.compare(a,c)["p95_change_percent"],20)
         with self.assertRaises(ValueError):b.compare(a,{**c,"profile":"balanced"})
         with self.assertRaises(ValueError):b.compare({**a,"mode":"headless"},{**c,"mode":"headless"})
+    def test_native_memory_limit_validation(self):
+        self.assertEqual(b.native_command(["fixture"]),["fixture"])
+        for bad in (0,511,65537,True):
+            with self.assertRaises(ValueError):b.native_command(["fixture"],bad)
+        if Path("/usr/bin/prlimit").is_file():
+            self.assertIn("--as=536870912:536870912",b.native_command(["fixture"],512))
     def test_recover_no_replay(self):
         with tempfile.TemporaryDirectory() as tmp:
             x=b.Bench(Path(tmp)/"state");sid="a"*32

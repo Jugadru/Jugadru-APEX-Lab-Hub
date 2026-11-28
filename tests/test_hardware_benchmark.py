@@ -122,6 +122,19 @@ class HardwareTests(unittest.TestCase):
             with x.store.connect() as db:
                 db.execute("UPDATE hardware_reports SET snapshot=? WHERE id=?",(json.dumps({**r,"promotion_authorized":True}),r["id"]))
             with self.assertRaises(ValueError):x.verify(r["id"])
+    def test_interrupted_attempt_recovery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            x=h.Suite(Path(tmp)/"registry");sid="a"*32
+            source=h.source_identity()
+            with x.store.connect() as db:
+                db.execute("INSERT INTO hardware_attempts VALUES (?,?,?,?,?)",(sid,"cpu","test","RUNNING",json.dumps(source)))
+            with x.store.lock(sid):
+                with self.assertRaises(ValueError):x.recover(sid)
+            report=x.recover(sid)
+            self.assertEqual(report["result"]["reason_code"],"INTERRUPTED")
+            self.assertEqual(x.attempts()[0]["state"],"BLOCKED")
+            self.assertEqual(x.verify(sid),report)
+            with self.assertRaises(ValueError):x.recover(sid)
     def test_resource_lock(self):
         with tempfile.TemporaryDirectory() as t:
             x=h.Suite(Path(t)/"registry")

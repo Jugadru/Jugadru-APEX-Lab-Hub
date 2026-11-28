@@ -269,14 +269,14 @@ def blender_accept(data,png):
     validate_png(png)
     return data
 
-def blender_run(root,work,binary,expected):
+def blender_run(root,work,binary,expected,address_space_mib=None):
     runtime=gr.executable(binary,expected,(root,FIXTURE.parent.parent))
     script_hash=o.digest(FIXTURE)
-    version,_,_=godot.run_process([str(runtime),"--version"],work,work,"version","headless")
+    version,_,_=godot.run_process([str(runtime),"--version"],work,work,"version","headless",address_space_mib=address_space_mib)
     first=version.splitlines()[0]
     o.require(first.startswith("Blender 5.3."),"Reviewed Blender 5.3 required")
     output,process,_=godot.run_process([str(runtime),"--background","--factory-startup","--disable-autoexec",
-        "--python-exit-code","2","--python",str(FIXTURE),"--",str(work/"render.png")],work,work,"blender","headless")
+        "--python-exit-code","2","--python",str(FIXTURE),"--",str(work/"render.png")],work,work,"blender","headless",address_space_mib=address_space_mib)
     markers=[x[len("APEX_BLENDER_BENCHMARK "):] for x in output.splitlines() if x.startswith("APEX_BLENDER_BENCHMARK ")]
     o.require(len(markers)==1,"Missing or duplicate Blender marker")
     try:
@@ -351,23 +351,48 @@ class Suite:
         self.store=Registry(root)
         with self.store.connect() as db:
             db.execute("CREATE TABLE IF NOT EXISTS hardware_reports (id TEXT PRIMARY KEY,snapshot TEXT NOT NULL)")
-    def record(self,stage,result,sid=None):
+            db.execute("CREATE TABLE IF NOT EXISTS hardware_attempts (id TEXT PRIMARY KEY,stage TEXT NOT NULL,created TEXT NOT NULL,state TEXT NOT NULL,source TEXT NOT NULL)")
+    def record(self,stage,result,sid=None,source=None):
         o.require(stage in STAGES and result["status"] in ("PASS","FAIL","INCONCLUSIVE","BLOCKED","NOT_RUN"),"Invalid stage result")
         row={"schema":2,"id":sid or uuid.uuid4().hex,"version":STAGES[stage],"stage":stage,"at":now(),
-             "source":source_identity(),
+             "source":source if source is not None else source_identity(),
              "result":result,"promotion_authorized":False,"physical_user_hardware_certified":False}
         row["report_sha256"]=g.sha_json(row)
-        with self.store.connect() as db:db.execute("INSERT INTO hardware_reports VALUES (?,?)",(ident(row["id"]),encode(row)))
+        with self.store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("INSERT INTO hardware_reports VALUES (?,?)",(ident(row["id"]),encode(row)))
+            db.execute("UPDATE hardware_attempts SET state=? WHERE id=? AND state='RUNNING'",(result["status"],row["id"]))
         return row
     def run(self,stage,**kw):
         o.require(stage in STAGES,"Unknown stage")
         sid=uuid.uuid4().hex
-        try:
-            return self._run(stage,sid,**kw)
-        except (ValueError,OSError,TypeError,KeyError,AttributeError,IndexError,subprocess.SubprocessError) as exc:
-            result={"status":"FAIL" if isinstance(exc,EvidenceFailure) else "BLOCKED",
-                    "reason_code":type(exc).__name__,"scope":"failed or blocked attempt; no successful measurement"}
-            raise RecordedFailure(self.record(stage,result,sid)) from exc
+        with self.store.lock(sid):
+            source=source_identity()
+            with self.store.connect() as db:
+                db.execute("INSERT INTO hardware_attempts VALUES (?,?,?,?,?)",(sid,stage,now(),"RUNNING",encode(source)))
+            try:
+                result=self._run(stage,sid,**kw)
+                current=source_identity()
+                if any(source[k]!=current[k] for k in ("git_revision","suite_sha256","fixture_sha256")):
+                    raise EvidenceFailure("Benchmark source changed during attempt")
+            except (ValueError,OSError,TypeError,KeyError,AttributeError,IndexError,subprocess.SubprocessError) as exc:
+                result={"status":"FAIL" if isinstance(exc,EvidenceFailure) else "BLOCKED",
+                        "reason_code":type(exc).__name__,"scope":"failed or blocked attempt; no successful measurement"}
+                raise RecordedFailure(self.record(stage,result,sid,source)) from exc
+            return self.record(stage,result,sid,source)
+
+    def attempts(self):
+        with self.store.connect() as db:
+            return [dict(r) for r in db.execute("SELECT id,stage,created,state FROM hardware_attempts ORDER BY created DESC,id LIMIT 50")]
+
+    def recover(self,sid):
+        # No automatic replay; a dead parent does not prove all descendants are gone.
+        with self.store.lock(ident(sid)):
+            with self.store.connect() as db:
+                attempt=db.execute("SELECT stage,state,source FROM hardware_attempts WHERE id=?",(sid,)).fetchone()
+            o.require(attempt is not None and attempt["state"]=="RUNNING","Only interrupted RUNNING attempt may be recovered")
+            return self.record(attempt["stage"],{"status":"BLOCKED","reason_code":"INTERRUPTED",
+                "scope":"Inspect remaining processes and artifacts; no replay"},sid,json.loads(attempt["source"]))
 
     def _run(self,stage,sid,**kw):
         # Same registry resource lock as local AI; Godot also retains its own benchmark lock.
@@ -389,14 +414,15 @@ class Suite:
                         base=baseline();o.require(base["snapshot"]["ram"].get("effective_available_bytes",0)>=2*1024**3
                             and (base["identity"]["affinity_threads"] or 0)>=2,"Blender headroom unavailable")
                         work=self.store.root/("hardware-"+sid);work.mkdir(mode=0o700)
-                        result=blender_run(self.store.root,work,kw["runtime"],kw["runtime_sha256"])
+                        result=blender_run(self.store.root,work,kw["runtime"],kw["runtime_sha256"],kw.get("address_space_mib"))
                         result["baseline"]=base
                     else:
                         base=baseline();o.require(base["snapshot"]["ram"].get("effective_available_bytes",0)>=1024**3,
                             "Godot headroom unavailable")
                         b=godot.Bench(self.store.root)
                         if kw.get("benchmark_id"):
-                            o.require(not kw.get("asset") and not kw.get("factory"),"Cannot replace imported asset evidence")
+                            o.require(not kw.get("asset") and not kw.get("factory") and kw.get("address_space_mib") is None,
+                                      "Cannot replace imported benchmark configuration")
                             q=b.verify(kw["benchmark_id"])
                         else:
                             mode="render" if stage=="gpu" else kw["mode"]
@@ -404,13 +430,14 @@ class Suite:
                             o.require((asset is None)==(factory is None),"Asset requires reviewed Factory")
                             o.require(asset is None or kw.get("trusted_factory") is True,"Explicit trusted Factory required")
                             q=b.run(kw["runtime"],kw["runtime_sha256"],mode,kw["profile"],kw["samples"],
-                                    asset=asset,factory=factory,asset_budget=kw.get("asset_budget",8000))
+                                    asset=asset,factory=factory,asset_budget=kw.get("asset_budget",8000),
+                                    address_space_mib=kw.get("address_space_mib"))
                             o.require(q["state"]=="PASS","Godot benchmark did not finish")
                             q=b.verify(q["id"])
                         result=godot_result(q,stage=="gpu")
                         # For imported evidence, present baseline is not the original benchmark host.
                         result["baseline_at_review"]=base
-            return self.record(stage,result,sid)
+            return result
     def verify(self,sid):
         with self.store.connect() as db:
             x=db.execute("SELECT snapshot FROM hardware_reports WHERE id=?",(ident(sid),)).fetchone()
@@ -438,6 +465,7 @@ def main():
     for name in ("gpu","godot","blender"):
         q=s.add_parser(name);q.add_argument("--runtime",type=Path);q.add_argument("--runtime-sha256")
         q.add_argument("--trusted-runtime",action="store_true")
+        q.add_argument("--address-space-mib",type=int)
         if name!="blender":
             q.add_argument("--benchmark-id");q.add_argument("--profile",choices=sorted(godot.PROFILES),default="eco")
             q.add_argument("--asset",type=Path);q.add_argument("--factory",type=Path)
@@ -448,10 +476,15 @@ def main():
     q=s.add_parser("ai");q.add_argument("--case-id",required=True);q.add_argument("--runtime",type=Path)
     q.add_argument("--model",type=Path);q.add_argument("--plan-sha256");q.add_argument("--trusted-runtime",action="store_true")
     s.add_parser("verify").add_argument("id")
+    s.add_parser("recover").add_argument("id")
+    s.add_parser("attempts")
     a=p.parse_args()
     try:
         h=Suite(a.registry);kw=vars(a).copy()
+        if a.stage=="attempts":
+            print(json.dumps(h.attempts(),indent=2));return 0
         if a.stage=="verify":out=h.verify(a.id)
+        elif a.stage=="recover":out=h.recover(a.id)
         else:
             kw.pop("registry");kw.pop("stage")
             if a.stage in ("gpu","godot","blender"):

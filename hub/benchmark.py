@@ -111,7 +111,15 @@ def nvidia():
         return parse_nvidia(p.stdout)
     except (ValueError,OSError,subprocess.SubprocessError):return []
 
-def run_process(args,project,work,name,mode,collect=False):
+def native_command(args,address_space_mib=None):
+    if address_space_mib is None:return list(args)
+    o.require(type(address_space_mib) is int and 512<=address_space_mib<=65536,"Invalid native address space limit")
+    tool=Path("/usr/bin/prlimit")
+    o.require(tool.is_file() and os.access(tool,os.X_OK),"prlimit unavailable")
+    n=address_space_mib*1024**2
+    return [str(tool),"--as="+str(n)+":"+str(n),"--core=0:0","--",*args]
+
+def run_process(args,project,work,name,mode,collect=False,address_space_mib=None):
     home=work/"home";home.mkdir(mode=0o700,exist_ok=True)
     env={"PATH":os.defpath,"LANG":"C.UTF-8","HOME":str(home),"XDG_CONFIG_HOME":str(home/"config"),
          "XDG_CACHE_HOME":str(home/"cache"),"XDG_DATA_HOME":str(home/"data")}
@@ -125,7 +133,7 @@ def run_process(args,project,work,name,mode,collect=False):
     o.require(timer.is_file() and os.access(timer,os.X_OK),"GNU time required")
     telemetry=[]
     with log.open("xb") as f:
-        p=subprocess.Popen([str(timer),"-f","%e %U %S %M","-o",str(metric),*args],cwd=project,
+        p=subprocess.Popen(native_command([str(timer),"-f","%e %U %S %M","-o",str(metric),*args],address_space_mib),cwd=project,
                            env=env,stdout=f,stderr=subprocess.STDOUT,start_new_session=True)
         begin=time.monotonic();next_sample=begin
         try:
@@ -149,7 +157,8 @@ def run_process(args,project,work,name,mode,collect=False):
     wall,user,system=map(float,values[:3]);rss=int(values[3])
     o.require(all(math.isfinite(x) and x>=0 for x in (wall,user,system)) and rss>=0,"Invalid process metrics")
     return text,{"wall_seconds":wall,"user_cpu_seconds":user,"system_cpu_seconds":system,"peak_rss_kib":rss,
-                 "scope":"GNU time process-tree accounting, whole invocation, not instantaneous frame CPU"},telemetry
+                 "scope":"GNU time process-tree accounting, whole invocation, not instantaneous frame CPU",
+                 **({"address_space_limit_mib":address_space_mib,"limit_scope":"per-process virtual address space inherited by descendants; not RSS or VRAM"} if address_space_mib is not None else {})},telemetry
 
 def gpu_summary(mode,data,telemetry):
     adapter=data["adapter"].lower()
@@ -178,6 +187,8 @@ def gpu_summary(mode,data,telemetry):
 def compare(a,b):
     keys=("fixture_sha256","godot_sha256","asset_sha256","mode","profile","samples","hardware")
     o.require(a["state"]==b["state"]=="PASS" and all(a[k]==b[k] for k in keys),"Non-comparable benchmark configurations")
+    o.require(a.get("cpu",{}).get("address_space_limit_mib")==b.get("cpu",{}).get("address_space_limit_mib"),
+              "Non-comparable address space limit")
     o.require(a["mode"]!="headless","Headless loop not a rendered FPS regression")
     old=a["metrics"]["p95_ms"];new=b["metrics"]["p95_ms"]
     o.require(old>0 and new>0,"Invalid frame metric")
@@ -206,11 +217,12 @@ class Bench:
             row=self.get(sid);o.require(row["state"]=="RUNNING","Only interrupted running benchmark may be recovered")
             row.update(state="INTERRUPTED",reason="No replay; inspect local workspace")
             self.save(row);return row
-    def run(self,godot,expected,mode,profile,count,asset=None,factory=None,asset_budget=8000):
+    def run(self,godot,expected,mode,profile,count,asset=None,factory=None,asset_budget=8000,address_space_mib=None):
         o.require(sys.platform=="linux" and mode in MODES and profile in PROFILES and count in SAMPLES,"Unsupported benchmark configuration")
         o.require((asset is None)==(factory is None),"Asset requires exact Factory checkout")
         o.require(type(asset_budget) is int and 1<=asset_budget<=geometry.MAX_BUDGET and
                   (asset is not None or asset_budget==8000),"Invalid explicit asset budget")
+        native_command([],address_space_mib)
         source=FIXTURE.parent.parent
         o.require(not self.store.root.is_relative_to(source) and not source.is_relative_to(self.store.root),"Separate registry required")
         binary=g.executable(godot,expected,(self.store.root,source))
@@ -234,16 +246,16 @@ class Bench:
                     row["asset_sha256"]=o.digest(project/"asset.glb")
                     o.require(row["asset_sha256"]==checked["result"]["sha256"],"Asset copy changed")
                     row["geometry_id"]=checked["id"];row["asset_budget"]=asset_budget
-                version,_,_=run_process([str(binary),"--version"],project,work,"version","headless")
+                version,_,_=run_process([str(binary),"--version"],project,work,"version","headless",address_space_mib=address_space_mib)
                 row["godot_version"]=label(version.strip())
                 o.require(row["godot_version"].startswith("4.7.2."),"Reviewed Godot 4.7.2 required")
                 if asset is not None:
-                    run_process([str(binary),"--headless","--path",str(project),"--editor","--import"],project,work,"import","headless")
+                    run_process([str(binary),"--headless","--path",str(project),"--editor","--import"],project,work,"import","headless",address_space_mib=address_space_mib)
                 cmd=[str(binary),"--path",str(project),"--rendering-method","gl_compatibility","--audio-driver","Dummy","--disable-vsync"]
                 if mode=="headless":cmd.append("--headless")
                 else:cmd.extend(["--resolution","1920x1080","--windowed"])
                 cmd.extend(["--script","res://benchmark.gd","--",mode,profile,str(count)])
-                output,cpu,telemetry=run_process(cmd,project,work,"benchmark",mode,True)
+                output,cpu,telemetry=run_process(cmd,project,work,"benchmark",mode,True,address_space_mib)
                 markers=[x[len("APEX_BENCHMARK "):] for x in output.splitlines() if x.startswith("APEX_BENCHMARK ")]
                 o.require(len(markers)==1,"Missing/duplicate benchmark marker")
                 data=json.loads(markers[0],object_pairs_hook=o.unique_object)
