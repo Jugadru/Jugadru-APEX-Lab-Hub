@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.1.7 — AI Engineering Memory
+
+- Private, immutable operator-declared decisions and lessons linked to exact reviewed or rejected cross-agent bundles. Search, supersession, point-in-time source audit and explicit local context selection; separate from verified engineering evidence, no automatic learning or transfer.
+
 ## 3.1.6 — Cross-Agent Collaboration
 
 - Bind three approved delegation handoffs to common historical evidence and Hub revision. Collect integrity-reviewed ChatGPT, Codex and local AI contributions in order; explicit operator QA closes an exact revalidated bundle without execution or promotion.

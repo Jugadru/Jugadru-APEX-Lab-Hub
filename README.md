@@ -1,4 +1,4 @@
-# APEX Lab Hub — 3.1.6
+# APEX Lab Hub — 3.1.7
 
 Autonomous Development Orchestrator for the APEX Motorsport simulation ecosystem.
 
@@ -78,3 +78,5 @@ Local candidate construction: [automated code development](docs/AUTOMATED_CODE_D
 [AI Response Validation — read-only integrity and explicit claim checks](docs/AI_RESPONSE_VALIDATION.md).
 
 [Cross-Agent Collaboration — linked supervised contribution review](docs/CROSS_AGENT_COLLABORATION.md).
+
+[AI Engineering Memory — operator-declared lessons with reviewed provenance](docs/AI_ENGINEERING_MEMORY.md).
