@@ -111,20 +111,16 @@ def claims(data,evidence,refs):
         results.append({"id":cid,"kind":kind,"status":status})
     return results
 
-def review(root,kind,sid,manifest=None):
+def review_db(db,kind,sid,manifest=None):
     o.require(kind in ("advisory","codex"),"Unsupported response kind")
-    with closing(sqlite3.connect(dashboard.checked_db(root).as_uri()+"?mode=ro",uri=True,timeout=5)) as db:
-        db.row_factory=sqlite3.Row
-        db.execute("PRAGMA query_only=ON");db.execute("PRAGMA trusted_schema=OFF");db.execute("BEGIN")
-        o.require(db.execute("PRAGMA user_version").fetchone()[0]==1,"Unsupported registry")
-        v=stored(db,kind,sid)
-        if kind=="advisory":
-            provider,evidence,refs,digest=advisory(v)
-            extra={"reference_count":len(refs),"context_evidence_count":len(evidence)}
-            cited=refs if provider=="chatgpt" else None
-        else:
-            digest,count,state=code(db,v);provider="codex";evidence={};cited=None
-            extra={"edit_count":count,"builder_state":state}
+    v=stored(db,kind,sid)
+    if kind=="advisory":
+        provider,evidence,refs,digest=advisory(v)
+        extra={"reference_count":len(refs),"context_evidence_count":len(evidence)}
+        cited=refs if provider=="chatgpt" else None
+    else:
+        digest,count,state=code(db,v);provider="codex";evidence={};cited=None
+        extra={"edit_count":count,"builder_state":state}
     checked=claims(manifest if manifest is not None else {"schema":1,"claims":[]},evidence,cited)
     blocked=any(x["status"] in ("CONTRADICTED","UNSUPPORTED") for x in checked)
     report={"schema":SCHEMA,"kind":kind,"case_id":sid,"provider":provider,"plan_sha256":v["plan_sha256"],
@@ -135,6 +131,14 @@ def review(root,kind,sid,manifest=None):
             "source_evidence_reverification":"NOT_RUN","model_identity_verified":False,
             "execution_authorized":False,"promotion_authorized":False,"memory_adoption_authorized":False,**extra}
     return {**report,"report_sha256":g.sha_json(report)}
+
+def review(root,kind,sid,manifest=None):
+    o.require(kind in ("advisory","codex"),"Unsupported response kind")
+    with closing(sqlite3.connect(dashboard.checked_db(root).as_uri()+"?mode=ro",uri=True,timeout=5)) as db:
+        db.row_factory=sqlite3.Row
+        db.execute("PRAGMA query_only=ON");db.execute("PRAGMA trusted_schema=OFF");db.execute("BEGIN")
+        o.require(db.execute("PRAGMA user_version").fetchone()[0]==1,"Unsupported registry")
+        return review_db(db,kind,sid,manifest)
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument("--registry",type=Path,required=True)

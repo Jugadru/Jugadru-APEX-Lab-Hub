@@ -16,7 +16,7 @@ BASE_STEPS = ("Test contracts and controlled subprocesses",
 ADDITIONAL_STEPS = ("Verify real GitHub CI receipt (previous integrated revision)",
     "Run real bounded experiment queue", "Run real department gateway and GitHub receipt",
     "Run actual infrastructure health snapshot", "Build actual private offline dashboard",
-    "Run real bounded engineering mission", "Audit completed mission evidence", "Run real department intelligence handoff", "Run real engineering knowledge memory", "Run real approved MCP stdio exchange", "Run real local code candidate construction", "Run real advanced geometry adapter", "Run real isolated Godot benchmark", "Run real Engineering Racecraft integration", "Run real multi-role collaboration", "Run real mission control snapshot", "Run real supervised development cycle", "Audit real development cycle evidence", "Run operator-mediated ChatGPT bridge smoke", "Run operator-mediated Codex bridge smoke", "Run bounded local AI adapter smoke", "Run supervised AI delegation smoke", "Run read-only AI response validation smoke", "Run supervised cross-agent collaboration smoke", "Run AI engineering memory smoke", "Run local resource and cost control smoke")
+    "Run real bounded engineering mission", "Audit completed mission evidence", "Run real department intelligence handoff", "Run real engineering knowledge memory", "Run real approved MCP stdio exchange", "Run real local code candidate construction", "Run real advanced geometry adapter", "Run real isolated Godot benchmark", "Run real Engineering Racecraft integration", "Run real multi-role collaboration", "Run real mission control snapshot", "Run real supervised development cycle", "Audit real development cycle evidence", "Run operator-mediated ChatGPT bridge smoke", "Run operator-mediated Codex bridge smoke", "Run bounded local AI adapter smoke", "Run supervised AI delegation smoke", "Run read-only AI response validation smoke", "Run supervised cross-agent collaboration smoke", "Run AI engineering memory smoke", "Run local resource and cost control smoke", "Run external AI integration audit smoke")
 # Historical exceptions only for exact integrated revisions used as regression anchors.
 # Unknown or newer revisions require every current step; never infer policy from API output.
 HISTORICAL = {
@@ -44,6 +44,7 @@ HISTORICAL = {
     "0d49e6410d9cf5e2db57ef1b6d0bd2b5745ad112": 23,
     "f170ba134be6013f334ebf55c7dbbca3a2f46ff4": 24,
     "3cff500a6e1d91d760b5eed9c6a84536b73d323e": 25,
+    "75e8b1bf93e813da4ad2e66c4a5e48f4444df456": 26,
 }
 STEPS = BASE_STEPS + ADDITIONAL_STEPS
 LIMIT = 2_000_000
