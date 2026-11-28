@@ -90,6 +90,15 @@ class HardwareTests(unittest.TestCase):
         self.assertEqual(observed["status"],"INCONCLUSIVE")
         row["gpu"]["peak_device_utilization_pct"]=0
         self.assertEqual(h.godot_result(row,True)["status"],"INCONCLUSIVE")
+    def test_asset_binding_requires_explicit_trust(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            x=h.Suite(Path(tmp)/"registry")
+            snapshot={"snapshot":{"ram":{"effective_available_bytes":2*1024**3}}}
+            with patch.object(h,"baseline",return_value=snapshot),patch.object(h.godot.Bench,"run") as run:
+                with self.assertRaises(h.RecordedFailure):
+                    x.run("godot",runtime=Path("/runtime"),runtime_sha256="0"*64,mode="headless",
+                          profile="eco",samples=120,asset=Path("/asset.glb"),factory=Path("/factory"))
+                run.assert_not_called()
     def test_runtime_timing_optional(self):
         self.assertIsNone(l.timing(b"synthetic"))
         raw=b"llama_perf_context_print: eval time = 1000.00 ms / 50 runs (20 ms per token)\n"

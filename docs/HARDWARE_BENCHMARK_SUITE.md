@@ -47,3 +47,7 @@ Visible cgroup v2 CPU quota, affinity topology, selected instruction flags, CPU 
 ### Candidate CPU worker repair (unreleased)
 
 Default CPU profile retains the original four PBKDF2 jobs, three measured repetitions and one/two workers. Worker pools are warmed, MAD and parallel efficiency recorded. A fixed subprocess enforces a 120-second wall deadline (240 for extended) and a 512 MiB virtual address-space ceiling; this is not a whole-machine limit. `cpu --extended` adds synthetic affine geometry, lossless compression and memory-copy kernels, 16 jobs, five samples and up to eight affinity-eligible threads. This does not replace domain benchmarks, measure RAM bandwidth independently or imply efficient GIL-bound parallelism. Extended mode is opt-in.
+
+### Candidate native asset benchmark binding (unreleased)
+
+`godot` and `gpu` now accept `--asset /canonical/original.glb --factory /reviewed/factory --trusted-factory` alongside the existing runtime binding. The Factory validator and pinned reviewed revision remain mandatory; the default geometry budget is unchanged (8000), with explicit operator-set `--asset-budget` within the existing validator limit. Imported benchmark IDs cannot be mixed with new assets. This only exposes the existing native asset path; no original vehicles or complete races have been measured here.

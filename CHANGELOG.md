@@ -7,6 +7,7 @@
 - Distinguish visible CPU quotas, topology and DRM devices; tolerate partial NVIDIA counters and reject ambiguous adapter matching.
 - Whole-device GPU observations no longer certify process-specific physical GPU performance.
 - Isolate CPU worker with hard wall deadline and address-space limit; warm-up, dispersion and optional bounded synthetic workloads.
+- Expose explicit reviewed GLB/Factory binding for Godot and GPU stage; reverify renderer, fixture and asset evidence.
 - Native physical validation still pending.
 
 ## 3.2.5 — Hardware benchmark suite (3.2.0–3.2.5)

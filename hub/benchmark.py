@@ -206,9 +206,11 @@ class Bench:
             row=self.get(sid);o.require(row["state"]=="RUNNING","Only interrupted running benchmark may be recovered")
             row.update(state="INTERRUPTED",reason="No replay; inspect local workspace")
             self.save(row);return row
-    def run(self,godot,expected,mode,profile,count,asset=None,factory=None):
+    def run(self,godot,expected,mode,profile,count,asset=None,factory=None,asset_budget=8000):
         o.require(sys.platform=="linux" and mode in MODES and profile in PROFILES and count in SAMPLES,"Unsupported benchmark configuration")
         o.require((asset is None)==(factory is None),"Asset requires exact Factory checkout")
+        o.require(type(asset_budget) is int and 1<=asset_budget<=geometry.MAX_BUDGET and
+                  (asset is not None or asset_budget==8000),"Invalid explicit asset budget")
         source=FIXTURE.parent.parent
         o.require(not self.store.root.is_relative_to(source) and not source.is_relative_to(self.store.root),"Separate registry required")
         binary=g.executable(godot,expected,(self.store.root,source))
@@ -225,13 +227,13 @@ class Bench:
                 (project/"project.godot").write_text(PROJECT)
                 shutil.copyfile(FIXTURE,project/"benchmark.gd")
                 if asset is not None:
-                    checked=geometry.Geometry(self.store.root).run(factory,g.FACTORY_SHA,asset)
+                    checked=geometry.Geometry(self.store.root).run(factory,g.FACTORY_SHA,asset,budget=asset_budget)
                     o.require(checked["state"]=="PASS","Asset geometry rejected")
                     frozen=self.store.root/("geometry-"+checked["id"])/"input-0.glb"
                     shutil.copyfile(frozen,project/"asset.glb")
                     row["asset_sha256"]=o.digest(project/"asset.glb")
                     o.require(row["asset_sha256"]==checked["result"]["sha256"],"Asset copy changed")
-                    row["geometry_id"]=checked["id"]
+                    row["geometry_id"]=checked["id"];row["asset_budget"]=asset_budget
                 version,_,_=run_process([str(binary),"--version"],project,work,"version","headless")
                 row["godot_version"]=label(version.strip())
                 o.require(row["godot_version"].startswith("4.7.2."),"Reviewed Godot 4.7.2 required")
@@ -275,6 +277,14 @@ class Bench:
         if "identity_method" in row["gpu"]:
             telemetry=g.read(work/"telemetry.json",LIMIT)
             o.require(gpu_summary(row["mode"],data,telemetry)==row["gpu"],"GPU observation changed")
+            o.require(all(row["hardware"][k]==data[k] for k in ("adapter","vendor","renderer","display","viewport"))
+                      and row["draw_calls_peak"]==data["draw_calls_peak"],"Benchmark renderer identity changed")
+            o.require(o.digest(work/"project/benchmark.gd")==row["fixture_sha256"],"Fixture binding changed")
+            if row["asset_sha256"] is not None:
+                o.require(o.digest(work/"project/asset.glb")==row["asset_sha256"],"Asset binding changed")
+                geometry_row=geometry.Geometry(self.store.root).get(row["geometry_id"])
+                o.require(geometry_row["state"]=="PASS" and geometry_row["result"]["sha256"]==row["asset_sha256"]
+                          and geometry_row["budget"]==row.get("asset_budget",8000),"Geometry binding changed")
         return row
 
 def main():

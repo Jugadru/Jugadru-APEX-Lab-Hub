@@ -51,13 +51,13 @@ def cpu_quota(root=Path("/sys/fs/cgroup"),membership=Path("/proc/self/cgroup")):
 def cpu_topology():
     try:affinity=sorted(os.sched_getaffinity(0))
     except (OSError,AttributeError):affinity=[]
-    cores=set();packages=set();freq=[];cache={}
+    cores=set();packages=set();freq=[];cache={};topology_count=0
     for i in affinity[:4096]:
         p=Path("/sys/devices/system/cpu")/("cpu"+str(i))
         try:
             package=int((p/"topology/physical_package_id").read_text())
             core=int((p/"topology/core_id").read_text())
-            if package>=0 and core>=0:cores.add((package,core));packages.add(package)
+            if package>=0 and core>=0:cores.add((package,core));packages.add(package);topology_count+=1
         except (OSError,ValueError):pass
         try:
             n=int((p/"cpufreq/scaling_cur_freq").read_text())
@@ -79,7 +79,7 @@ def cpu_topology():
     except OSError:pass
     quota=cpu_quota()
     return {"affinity_threads":len(affinity) or None,"observed_physical_cores":len(cores) or None,
-            "observed_packages":len(packages) or None,"topology_complete":bool(affinity) and len(cores)>0,
+            "observed_packages":len(packages) or None,"topology_complete":bool(affinity) and topology_count==len(affinity),
             "visible_cpu_quota":quota,"effective_cpu_upper_bound":min(len(affinity),quota["cores"])
             if affinity and quota["cores"] is not None else len(affinity) if affinity else None,
             "frequency_khz_min":min(freq,default=None),"frequency_khz_max":max(freq,default=None),
@@ -203,7 +203,7 @@ def cpu_run(available,extended=False):
             "print(json.dumps(_cpu_run(int(sys.argv[1]),sys.argv[2]=='1'),allow_nan=False))")
     try:
         p=subprocess.run([sys.executable,"-B","-c",script,str(min(available,8)),"1" if extended else "0"],
-            cwd=FIXTURE.parent.parent,env={"PATH":os.defpath,"LANG":"C.UTF-8"},
+            cwd=FIXTURE.parent.parent,env={"PATH":os.defpath,"LANG":"C.UTF-8","MALLOC_ARENA_MAX":"2"},
             stdin=subprocess.DEVNULL,capture_output=True,timeout=deadline,check=False)
     except subprocess.TimeoutExpired as exc:
         raise EvidenceFailure("CPU wall deadline exceeded") from exc
@@ -302,11 +302,14 @@ def godot_result(row,physical=False):
                 "process_gpu_attribution":"NOT_RUN","benchmark_id":row["id"],"benchmark_sha256":g.sha_json(row),
                 "gpu":gpu,"adapter":adapter,"reference_gtx1650":observed and "gtx 1650" in adapter.lower(),
                 "metrics":row["metrics"],"process":row["cpu"],
+                "runtime_sha256":row.get("godot_sha256"),"fixture_sha256":row.get("fixture_sha256"),
+                "asset_sha256":row.get("asset_sha256"),"geometry_id":row.get("geometry_id"),
                 "scope":"rendered workload and matched whole-device NVIDIA telemetry; not proof of user's physical machine or per-process GPU time"}
     return {"status":"PASS","benchmark_id":row["id"],"benchmark_sha256":g.sha_json(row),"mode":row["mode"],
             "metrics":row["metrics"],"process":row["cpu"],"gpu":row["gpu"],"hardware":row["hardware"],
             "runtime_sha256":row["godot_sha256"],"fixture_sha256":row["fixture_sha256"],
-            "scope":"isolated Godot scene, not full APEX race"}
+            "scope":"isolated Godot scene, not full APEX race",
+            **({"asset_sha256":row["asset_sha256"],"geometry_id":row.get("geometry_id")} if row.get("asset_sha256") else {})}
 
 def ai_result(root,sid):
     # Reuse existing approved case and integrity validator; never invoke a model by reading a result.
@@ -392,10 +395,15 @@ class Suite:
                             "Godot headroom unavailable")
                         b=godot.Bench(self.store.root)
                         if kw.get("benchmark_id"):
+                            o.require(not kw.get("asset") and not kw.get("factory"),"Cannot replace imported asset evidence")
                             q=b.verify(kw["benchmark_id"])
                         else:
                             mode="render" if stage=="gpu" else kw["mode"]
-                            q=b.run(kw["runtime"],kw["runtime_sha256"],mode,kw["profile"],kw["samples"])
+                            asset=kw.get("asset");factory=kw.get("factory")
+                            o.require((asset is None)==(factory is None),"Asset requires reviewed Factory")
+                            o.require(asset is None or kw.get("trusted_factory") is True,"Explicit trusted Factory required")
+                            q=b.run(kw["runtime"],kw["runtime_sha256"],mode,kw["profile"],kw["samples"],
+                                    asset=asset,factory=factory,asset_budget=kw.get("asset_budget",8000))
                             o.require(q["state"]=="PASS","Godot benchmark did not finish")
                             q=b.verify(q["id"])
                         result=godot_result(q,stage=="gpu")
@@ -431,6 +439,9 @@ def main():
         q.add_argument("--trusted-runtime",action="store_true")
         if name!="blender":
             q.add_argument("--benchmark-id");q.add_argument("--profile",choices=sorted(godot.PROFILES),default="eco")
+            q.add_argument("--asset",type=Path);q.add_argument("--factory",type=Path)
+            q.add_argument("--asset-budget",type=int,default=8000)
+            q.add_argument("--trusted-factory",action="store_true")
             q.add_argument("--samples",type=int,choices=sorted(godot.SAMPLES),default=120)
             q.add_argument("--mode",choices=sorted(godot.MODES),default="headless")
     q=s.add_parser("ai");q.add_argument("--case-id",required=True);q.add_argument("--runtime",type=Path)
