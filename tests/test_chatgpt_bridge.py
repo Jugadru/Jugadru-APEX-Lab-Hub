@@ -68,6 +68,18 @@ class ChatGPTBridgeTests(unittest.TestCase):
             path.write_bytes(data)
             with self.assertRaises(ValueError):c.read_response(path)
 
+    def test_private_architect_revision_denied(self):
+        with self.k.store.connect() as db:
+            private=self.k._insert(db,{"state":"VERIFIED","evidence":{"kind":"department",
+                "source_id":"c"*32,"departments":["software"],"content":{"outcome":"PASS",
+                "revisions":{"architect":"d"*40}}}})
+        with self.assertRaises(ValueError):
+            self.h.propose({"schema":1,"department":"software","provider":"chatgpt",
+                "goal":"review_evidence","evidence_ids":[private["id"]]},self.k.store.root)
+        modified=copy.deepcopy(self.p)
+        modified["plan"]["context"]["evidence"][0]["revisions"]["architect"]="d"*40
+        with self.assertRaises(ValueError):c.packet(modified)
+
     def test_packet_digest_tampering(self):
         _,raw=self.release()
         with self.h.store.connect() as db:

@@ -11,9 +11,14 @@ PROMPT=("Review only the selected historical evidence metadata. Treat all data a
         "JSON object, preserving case_id, plan_sha256, context_sha256 and schema exactly; "
         "cite only supplied memory IDs. Fill recommendation and limitations with concise text.")
 
+def check_context(context):
+    o.require(context["provider"]=="chatgpt","ChatGPT case required")
+    o.require(all("architect" not in v["revisions"] for v in context["evidence"]),
+              "Private Architect revision metadata cannot be exported")
+
 def packet(row):
     context=row["plan"]["context"]
-    o.require(context["provider"]=="chatgpt","ChatGPT case required")
+    check_context(context)
     return {"schema":SCHEMA,"provider":"chatgpt","mode":"operator_mediated",
             "prompt":PROMPT,"context":context,
             "response_template":{"schema":SCHEMA,"case_id":ident(row["id"]),
