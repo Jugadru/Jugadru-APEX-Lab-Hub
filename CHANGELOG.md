@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.1.6 — Cross-Agent Collaboration
+
+- Bind three approved delegation handoffs to common historical evidence and Hub revision. Collect integrity-reviewed ChatGPT, Codex and local AI contributions in order; explicit operator QA closes an exact revalidated bundle without execution or promotion.
+
 ## 3.1.5 — AI Response Validation
 
 - Read-only review of recorded advisory and Codex proposal integrity, exact historical metadata claim comparison, contradiction and unsupported-test classification. Semantic review remains mandatory; no authority or execution granted.
