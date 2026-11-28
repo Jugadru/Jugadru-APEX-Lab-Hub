@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.1.9 — External AI Integration Audit
+
+- Read-only single-transaction audit of a reviewed three-provider collaboration, delegation/bridge/Builder histories, response validation, local resource receipt and optional declared memory. Distinguish contractual integrity from operational readiness; physical GPU and real model tests remain NOT_RUN.
+
 ## 3.1.8 — Resource & Cost Control
 
 - Local AI execution admission: Linux RAM/CPU/GPU observation, conservative memory headroom, one active run per registry, eight claims per rolling 24h, fixed zero Hub paid API budget and per-process CPU-time ceiling. No hardware isolation or external host billing guarantee.

@@ -55,3 +55,5 @@ No phase begins solely because a folder exists. Test each increment independentl
 - 3.1.7: [AI Engineering Memory](docs/AI_ENGINEERING_MEMORY.md): reviewed provenance, declared lessons, historical supersession and local context selection; resource governance remains separate.
 
 - 3.1.8: [Resource & Cost Control](docs/RESOURCE_COST_CONTROL.md): local admission and usage receipts; physical hardware benchmark remains separate.
+
+- 3.1.9: [External AI Integration Audit](docs/EXTERNAL_AI_INTEGRATION_AUDIT.md): bounded evidence audit; 3.2 physical hardware tests remain a separate gate.
