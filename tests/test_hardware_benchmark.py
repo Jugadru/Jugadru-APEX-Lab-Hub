@@ -105,6 +105,16 @@ class HardwareTests(unittest.TestCase):
         self.assertEqual(l.timing(raw)["eval_runs_per_second"],50)
         self.assertIsNone(l.timing(raw+raw))
         self.assertIsNone(l.timing(raw.replace(b"50 runs",b"300 runs")))
+    def test_ai_optional_prompt_and_offload_observations(self):
+        self.assertIsNone(l.prompt_timing(b"synthetic"))
+        raw=b"llama_perf_context_print: prompt eval time = 100.00 ms / 10 tokens (10 ms per token)\n"
+        self.assertEqual(l.prompt_timing(raw)["prompt_tokens_per_second_reported"],100)
+        self.assertIsNone(l.prompt_timing(raw+raw))
+        self.assertIsNone(l.prompt_timing(raw.replace(b"10 tokens",b"5000 tokens")))
+        gpu=b"load_tensors: offloaded 8/33 layers to GPU\n"
+        self.assertEqual(l.offload_observation(gpu)["layers_reported"],8)
+        self.assertIsNone(l.offload_observation(gpu+gpu))
+        self.assertIsNone(l.offload_observation(gpu.replace(b"8/33",b"40/33")))
     def test_persist_and_tamper(self):
         with tempfile.TemporaryDirectory() as t:
             x=h.Suite(Path(t)/"registry");r=x.run("baseline")

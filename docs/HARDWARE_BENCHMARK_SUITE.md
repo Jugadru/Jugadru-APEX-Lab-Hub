@@ -51,3 +51,7 @@ Default CPU profile retains the original four PBKDF2 jobs, three measured repeti
 ### Candidate native asset benchmark binding (unreleased)
 
 `godot` and `gpu` now accept `--asset /canonical/original.glb --factory /reviewed/factory --trusted-factory` alongside the existing runtime binding. The Factory validator and pinned reviewed revision remain mandatory; the default geometry budget is unchanged (8000), with explicit operator-set `--asset-budget` within the existing validator limit. Imported benchmark IDs cannot be mixed with new assets. This only exposes the existing native asset path; no original vehicles or complete races have been measured here.
+
+### Candidate inference observation repair (unreleased)
+
+The existing one-shot approved runtime now records optional runtime-declared prompt timing and layer offload plus observed runtime-PID RSS and first observed stdout timestamp. Missing values remain null. This is not independent tokenization, true TTFT, physical GPU proof, a process-tree memory ceiling, or an actual GGUF run. Legacy cases omit new keys and retain their old evidence projection.

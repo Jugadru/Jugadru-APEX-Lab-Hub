@@ -89,6 +89,55 @@ def timing(raw):
     return {"eval_ms":milliseconds,"eval_runs":runs,"eval_runs_per_second":runs*1000/milliseconds,
             "scope":"runtime-reported eval runs; not independently verified generated token count"}
 
+def prompt_timing(raw):
+    text=raw.decode("utf-8",errors="replace")
+    matches=re.findall(r"(?m)^[^\n]*?:\s+prompt eval time\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*ms\s*/\s*([0-9]+)\s*tokens?\s*\(",text)
+    if len(matches)!=1:return None
+    ms=float(matches[0][0]);count=int(matches[0][1])
+    if not math.isfinite(ms) or not 0<ms<=120000 or not 1<=count<=4096:return None
+    return {"prompt_eval_ms":ms,"prompt_tokens_reported":count,"prompt_tokens_per_second_reported":count*1000/ms,
+            "scope":"runtime-reported prompt processing; not independent tokenizer evidence"}
+
+def offload_observation(raw):
+    text=raw.decode("utf-8",errors="replace")
+    matches=re.findall(r"(?m)^[^\n]*?\boffloaded\s+([0-9]+)\s*/\s*([0-9]+)\s+layers\s+to\s+GPU\b",text)
+    if len(matches)!=1:return None
+    layers,total=map(int,matches[0])
+    if not 0<=layers<=total<=4096 or not total:return None
+    return {"layers_reported":layers,"layers_total_reported":total,
+            "scope":"runtime declaration only; no physical GPU attribution"}
+
+def process_memory(pid):
+    """Observe the actual runtime PID; no claim about its descendants or VRAM."""
+    try:
+        with Path("/proc",str(pid),"status").open(encoding="ascii",errors="replace") as f:
+            lines=f.read(65536).splitlines()
+        counters={}
+        for line in lines:
+            fields=line.split()
+            if len(fields)==3 and fields[0] in ("VmRSS:","VmHWM:") and fields[1].isdigit() and fields[2]=="kB":
+                counters[fields[0][:-1]]=int(fields[1])
+        return counters
+    except OSError:return {}
+
+def observe_process(proc,stdout,start,deadline):
+    first=None;peak=None;count=0
+    while True:
+        stamp=time.monotonic()
+        if first is None and stdout.stat().st_size>0:first=round(stamp-start,6)
+        counters=process_memory(proc.pid)
+        if counters:
+            count+=1
+            value=max(counters.values())
+            peak=value if peak is None else max(peak,value)
+        if proc.poll() is not None:break
+        remaining=deadline-time.monotonic()
+        if remaining<=0:raise subprocess.TimeoutExpired("local runtime",TIMEOUT)
+        try:proc.wait(timeout=min(.05,remaining))
+        except subprocess.TimeoutExpired:pass
+    return {"first_stdout_observed_seconds":first,"runtime_pid_peak_rss_observed_kib":peak,
+            "memory_samples":count,"scope":"polling observation of stdout and runtime PID; not first generated token, complete process tree or GPU memory"}
+
 def infer(executable,model,binding,context):
     check_binding(binding);check_context(context)
     # Caller already checked binding before claim; check again immediately before launch.
@@ -106,7 +155,7 @@ def infer(executable,model,binding,context):
             proc=subprocess.Popen(arguments(executable,model,f,binding),cwd=work,env=env,
                 stdin=subprocess.DEVNULL,stdout=out,stderr=err,start_new_session=True,preexec_fn=limits)
             try:
-                proc.wait(timeout=TIMEOUT)
+                observation=observe_process(proc,work/"stdout",start,start+TIMEOUT)
             finally:
                 try:os.killpg(proc.pid,signal.SIGKILL)
                 except ProcessLookupError:pass
@@ -121,4 +170,6 @@ def infer(executable,model,binding,context):
         return text,{"runtime_sha256":binding["runtime"]["sha256"],"model_sha256":binding["model"]["sha256"],
             "profile":binding["profile"],"elapsed_seconds":elapsed,"output_sha256":hashlib.sha256(raw).hexdigest(),
             "output_bytes":len(raw),"gpu_usage_verified":False,"model_identity_verified":False,
-            "network_sandbox":False,"hub_paid_model_calls":0,"runtime_timing":timing(errors)}
+            "network_sandbox":False,"hub_paid_model_calls":0,"runtime_timing":timing(errors),
+            "prompt_timing":prompt_timing(errors),"offload_observation":offload_observation(errors),
+            "process_observation":observation}
