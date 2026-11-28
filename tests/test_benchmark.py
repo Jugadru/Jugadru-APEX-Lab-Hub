@@ -25,8 +25,13 @@ class BenchmarkTests(unittest.TestCase):
     def test_render_identity_and_targets(self):
         d=fixture()
         self.assertEqual(b.accept(d,"render","eco",120,False)["frame_budget"],"60_FPS_TARGET")
-        for change in ({"viewport":[960,540]},{"cars":23},{"draw_calls_peak":0},{"display":"headless"},{"profile":"balanced"},{"asset":True}):
+        for change in ({"viewport":[1920,1005]},{"viewport":[960,540]},{"cars":23},{"draw_calls_peak":0},{"display":"headless"},{"profile":"balanced"},{"asset":True}):
             with self.assertRaises(ValueError):b.accept({**d,**change},"render","eco",120,False)
+    def test_physical_fullscreen_preserves_resolution_contract(self):
+        self.assertEqual(b.display_arguments("render"),["--resolution","1920x1080","--fullscreen"])
+        self.assertEqual(b.display_arguments("software"),["--resolution","1920x1080","--windowed"])
+        self.assertEqual(b.display_arguments("headless"),["--headless"])
+        with self.assertRaises(ValueError):b.display_arguments("invalid")
     def test_gpu_not_inferred(self):
         d=fixture()
         self.assertEqual(b.gpu_summary("render",d,[])["classification"],"INCONCLUSIVE")

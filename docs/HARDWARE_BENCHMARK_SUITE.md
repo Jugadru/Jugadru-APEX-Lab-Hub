@@ -63,3 +63,7 @@ Native Blender/Godot stage accepts optional `--address-space-mib` (512–65536),
 ### Candidate baseline completion (unreleased)
 
 Recognized CPU thermal sensors are observed if available; no inference of throttling. `baseline --storage` optionally writes, fsyncs, reads and hashes an at-most-8 MiB temporary file on the private registry volume, requiring 64 MiB free headroom. It does not access raw devices, clear OS caches or certify disk throughput. Additional component script hashes bind new attempts to their actual dependencies. The GPU CLI explicitly accepts only render mode for a new physical attempt.
+
+### Candidate physical display repair (unreleased)
+
+The physical render command requests fullscreen rather than a decorated window, which can be clamped by X11 desktop work-area constraints. Exact actual 1920x1080 viewport, adapter and nonzero draw calls remain mandatory. Headless and software paths are unchanged. If the desktop cannot provide the required resolution, execution remains blocked. Fullscreen may temporarily cover the desktop. No display mode switch via xrandr, GPU process attribution claim, or fallback. The source change requires fresh exact-SHA CI and operator native rerun; prior evidence remains historical.

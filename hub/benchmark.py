@@ -111,6 +111,13 @@ def nvidia():
         return parse_nvidia(p.stdout)
     except (ValueError,OSError,subprocess.SubprocessError):return []
 
+def display_arguments(mode):
+    o.require(mode in MODES,"Unsupported display mode")
+    if mode=="headless":return ["--headless"]
+    # Physical X11 window managers can clamp a decorated 1080p window to
+    # the desktop work area. Request fullscreen, then validate actual viewport.
+    return ["--resolution","1920x1080","--fullscreen" if mode=="render" else "--windowed"]
+
 def native_command(args,address_space_mib=None):
     if address_space_mib is None:return list(args)
     o.require(type(address_space_mib) is int and 512<=address_space_mib<=65536,"Invalid native address space limit")
@@ -252,8 +259,7 @@ class Bench:
                 if asset is not None:
                     run_process([str(binary),"--headless","--path",str(project),"--editor","--import"],project,work,"import","headless",address_space_mib=address_space_mib)
                 cmd=[str(binary),"--path",str(project),"--rendering-method","gl_compatibility","--audio-driver","Dummy","--disable-vsync"]
-                if mode=="headless":cmd.append("--headless")
-                else:cmd.extend(["--resolution","1920x1080","--windowed"])
+                cmd.extend(display_arguments(mode))
                 cmd.extend(["--script","res://benchmark.gd","--",mode,profile,str(count)])
                 output,cpu,telemetry=run_process(cmd,project,work,"benchmark",mode,True,address_space_mib)
                 markers=[x[len("APEX_BENCHMARK "):] for x in output.splitlines() if x.startswith("APEX_BENCHMARK ")]
