@@ -28,7 +28,7 @@ class AdvisoryTests(unittest.TestCase):
             with self.assertRaises(ValueError):self.h.propose({**self.req,**change},self.k.store.root)
     def test_provider_interface_gateway_compatibility(self):
         catalog=a.catalog()
-        self.assertEqual(set(catalog["providers"]),{"mcp_stdio","manual_ai","chatgpt"})
+        self.assertEqual(set(catalog["providers"]),{"mcp_stdio","manual_ai","chatgpt","local_ai"})
         self.assertFalse(catalog["provider_interface"]["external_agents_connected"])
         self.assertEqual(set(catalog["disabled"]),{p["id"] for p in catalog["provider_interface"]["providers"] if not p["enabled"]})
         catalog["providers"]["manual_ai"]["transport"]="changed"
