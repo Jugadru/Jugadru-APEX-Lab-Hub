@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 import uuid
+import zlib
 from . import benchmark as godot, graphics as gr, resource_control as rc, local_ai, ai_validation as av
 from . import ai_gateway, gateway as g, orchestrator as o
 from .registry import Registry, encode, ident, now
@@ -71,20 +72,58 @@ def cpu_run(available):
             "two_worker_speedup":rows[0]["median_seconds"]/rows[1]["median_seconds"] if len(rows)==2 else None,
             "scope":"fixed CPU crypto workload, not universal CPU score"}
 
+class EvidenceFailure(ValueError):
+    """An executed acceptance check failed."""
+
+class RecordedFailure(ValueError):
+    def __init__(self, receipt):
+        super().__init__("Hardware attempt recorded: "+receipt["id"])
+        self.receipt=receipt
+
+def validate_png(png):
+    """Strict bounded validation of the fixture's non-interlaced RGB8 PNG."""
+    try:
+        o.require(png.is_file() and png.resolve()==png and 33<png.stat().st_size<=gr.MAX_ASSET,"Missing PNG")
+        raw=png.read_bytes()
+        o.require(len(raw)<=gr.MAX_ASSET and raw[:8]==b"\x89PNG\r\n\x1a\n","Invalid PNG signature")
+        at=8; header=False; ended=False; idat=[]; closed_idat=False
+        while at<len(raw):
+            o.require(at+12<=len(raw),"Truncated PNG chunk")
+            size=struct.unpack_from(">I",raw,at)[0]; kind=raw[at+4:at+8]; end=at+12+size
+            o.require(end<=len(raw) and all(65<=x<=90 or 97<=x<=122 for x in kind),"Invalid PNG chunk")
+            payload=raw[at+8:end-4]
+            o.require(zlib.crc32(kind+payload)==struct.unpack_from(">I",raw,end-4)[0],"Invalid PNG CRC")
+            if not header:
+                o.require(kind==b"IHDR" and size==13 and struct.unpack(">IIBBBBB",payload)==(128,128,8,2,0,0,0),"Unexpected PNG format")
+                header=True
+            elif kind==b"IDAT":
+                o.require(not closed_idat,"Nonconsecutive PNG IDAT");idat.append(payload)
+            elif kind==b"IEND":
+                o.require(size==0 and idat and end==len(raw),"Invalid PNG end");ended=True;break
+            else:
+                o.require(kind!=b"IHDR" and (kind[0]&32 or kind==b"PLTE"),"Unknown critical PNG chunk")
+                if idat:closed_idat=True
+            at=end
+        o.require(ended,"Missing PNG end")
+        stride=128*3+1; expected=128*stride
+        decoder=zlib.decompressobj()
+        pixels=decoder.decompress(b"".join(idat),expected+1)
+        o.require(decoder.eof and not decoder.unused_data and not decoder.unconsumed_tail and len(pixels)==expected,"Invalid PNG pixel stream")
+        o.require(all(pixels[i]<=4 for i in range(0,expected,stride)),"Invalid PNG scanline filter")
+    except (OSError,ValueError,zlib.error,struct.error) as exc:
+        raise EvidenceFailure("PNG validation failed") from exc
+
 def blender_accept(data,png):
     o.require(isinstance(data,dict) and set(data)=={"schema","version","engine","device","mesh_objects","triangles",
         "resolution","samples","threads","setup_seconds","render_seconds"} and type(data["schema"]) is int and data["schema"]==1,
         "Invalid Blender marker")
     o.require(isinstance(data["version"],list) and len(data["version"])==3 and data["version"][:2]==[5,3]
         and all(type(x) is int and x>=0 for x in data["version"]) and data["engine"]=="CYCLES" and data["device"]=="CPU"
-        and data["mesh_objects"]==17 and type(data["triangles"]) is int and 1000<=data["triangles"]<=100000
+        and data["mesh_objects"]==17 and type(data["triangles"]) is int and data["triangles"]==15362
         and data["resolution"]==[128,128] and data["samples"]==8 and data["threads"]==2,"Unexpected Blender configuration")
     o.require(all(type(data[k]) in (int,float) and math.isfinite(data[k]) and 0<data[k]<=120
                   for k in ("setup_seconds","render_seconds")),"Invalid Blender timings")
-    o.require(png.is_file() and png.resolve()==png and 33<png.stat().st_size<=gr.MAX_ASSET,"Missing PNG evidence")
-    with png.open("rb") as f:head=f.read(24)
-    o.require(head[:8]==b"\x89PNG\r\n\x1a\n" and head[8:16]==b"\x00\x00\x00\rIHDR" and
-              struct.unpack(">II",head[16:24])==(128,128),"Invalid PNG header/dimensions")
+    validate_png(png)
     return data
 
 def blender_run(root,work,binary,expected):
@@ -97,7 +136,10 @@ def blender_run(root,work,binary,expected):
         "--python-exit-code","2","--python",str(FIXTURE),"--",str(work/"render.png")],work,work,"blender","headless")
     markers=[x[len("APEX_BLENDER_BENCHMARK "):] for x in output.splitlines() if x.startswith("APEX_BLENDER_BENCHMARK ")]
     o.require(len(markers)==1,"Missing or duplicate Blender marker")
-    data=blender_accept(json.loads(markers[0],object_pairs_hook=o.unique_object),work/"render.png")
+    try:
+        data=blender_accept(json.loads(markers[0],object_pairs_hook=o.unique_object),work/"render.png")
+    except (ValueError,TypeError,KeyError) as exc:
+        raise EvidenceFailure("Blender acceptance failed") from exc
     o.require(o.digest(runtime)==expected and o.digest(FIXTURE)==script_hash,"Runtime or fixture changed")
     return {"status":"PASS","runtime_sha256":expected,"fixture_sha256":script_hash,"runtime_version":godot.label(first),
             "metrics":data,"process":process,"evidence":[gr.file_evidence(work,n,gr.MAX_ASSET) for n in
@@ -140,14 +182,30 @@ def ai_result(root,sid):
             "runtime_timing":metrics.get("runtime_timing"),"model_identity_verified":False,"gpu_usage_verified":False,
             "hub_paid_model_calls":0,"scope":"trusted runtime response completion; not independent proof of real model inference or generated tokens"}
 
+def source_identity():
+    root=FIXTURE.parent.parent
+    revision=None;clean=None
+    try:
+        def git(*args):
+            return subprocess.check_output(["/usr/bin/git","-C",str(root),*args],
+                stderr=subprocess.DEVNULL,timeout=5,env={"PATH":os.defpath,"LANG":"C"}).decode("utf-8",errors="replace").strip()
+        candidate=git("rev-parse","HEAD")
+        if len(candidate)==40 and all(x in "0123456789abcdef" for x in candidate):
+            revision=candidate
+            clean=not bool(git("status","--porcelain","--untracked-files=normal"))
+    except (OSError,ValueError,subprocess.SubprocessError):pass
+    return {"git_revision":revision,"checkout_clean":clean,
+            "suite_sha256":o.digest(Path(__file__).resolve()),"fixture_sha256":o.digest(FIXTURE)}
+
 class Suite:
     def __init__(self,root):
         self.store=Registry(root)
         with self.store.connect() as db:
             db.execute("CREATE TABLE IF NOT EXISTS hardware_reports (id TEXT PRIMARY KEY,snapshot TEXT NOT NULL)")
     def record(self,stage,result,sid=None):
-        o.require(stage in STAGES and result["status"] in ("PASS","INCONCLUSIVE","BLOCKED","NOT_RUN"),"Invalid stage result")
-        row={"schema":1,"id":sid or uuid.uuid4().hex,"version":STAGES[stage],"stage":stage,"at":now(),
+        o.require(stage in STAGES and result["status"] in ("PASS","FAIL","INCONCLUSIVE","BLOCKED","NOT_RUN"),"Invalid stage result")
+        row={"schema":2,"id":sid or uuid.uuid4().hex,"version":STAGES[stage],"stage":stage,"at":now(),
+             "source":source_identity(),
              "result":result,"promotion_authorized":False,"physical_user_hardware_certified":False}
         row["report_sha256"]=g.sha_json(row)
         with self.store.connect() as db:db.execute("INSERT INTO hardware_reports VALUES (?,?)",(ident(row["id"]),encode(row)))
@@ -155,6 +213,14 @@ class Suite:
     def run(self,stage,**kw):
         o.require(stage in STAGES,"Unknown stage")
         sid=uuid.uuid4().hex
+        try:
+            return self._run(stage,sid,**kw)
+        except (ValueError,OSError,TypeError,KeyError,AttributeError,IndexError,subprocess.SubprocessError) as exc:
+            result={"status":"FAIL" if isinstance(exc,EvidenceFailure) else "BLOCKED",
+                    "reason_code":type(exc).__name__,"scope":"failed or blocked attempt; no successful measurement"}
+            raise RecordedFailure(self.record(stage,result,sid)) from exc
+
+    def _run(self,stage,sid,**kw):
         # Same registry resource lock as local AI; Godot also retains its own benchmark lock.
         with self.store.lock(LOCK):
             if stage=="ai":
@@ -198,9 +264,12 @@ class Suite:
         row=json.loads(x["snapshot"]);result=row["result"]
         o.require(row["id"]==sid and row["version"]==STAGES[row["stage"]] and
                   row["report_sha256"]==g.sha_json({k:x for k,x in row.items() if k!="report_sha256"}),"Hardware report digest mismatch")
+        if result["status"] in ("FAIL","BLOCKED","NOT_RUN") and "reason_code" in result:
+            return row
         if row["stage"]=="blender":
             work=self.store.root/("hardware-"+sid)
             for e in result["evidence"]:o.require(gr.file_evidence(work,e["path"],gr.MAX_ASSET)==e,"Blender evidence changed")
+            if row["schema"]>=2:blender_accept(result["metrics"],work/"render.png")
         elif row["stage"] in ("godot","gpu"):
             b=godot.Bench(self.store.root).verify(result["benchmark_id"])
             o.require(g.sha_json(b)==result["benchmark_sha256"],"Godot evidence changed")
@@ -237,6 +306,9 @@ def main():
                 o.require(not any(parts) or (all(parts) and a.trusted_runtime),"Complete trusted local AI binding required")
             out=h.run(a.stage,**kw)
         print(json.dumps(out,indent=2,ensure_ascii=True));return 0 if out["result"]["status"]=="PASS" else 1
+    except RecordedFailure as exc:
+        print(json.dumps(exc.receipt,indent=2,ensure_ascii=True))
+        print("APEX_HARDWARE_BENCHMARK_"+exc.receipt["result"]["status"],file=sys.stderr);return 2
     except (ValueError,OSError,TypeError,KeyError,AttributeError,IndexError,sqlite3.Error,subprocess.SubprocessError):
         print("APEX_HARDWARE_BENCHMARK_BLOCKED",file=sys.stderr);return 2
 if __name__=="__main__":raise SystemExit(main())

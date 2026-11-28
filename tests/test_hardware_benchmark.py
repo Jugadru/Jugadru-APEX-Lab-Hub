@@ -3,12 +3,19 @@ import unittest
 from pathlib import Path
 import json
 import struct
+import zlib
 from unittest.mock import patch
 from hub import hardware_benchmark as h, local_ai as l, gateway as g
 
 def blender_marker():
     return {"schema":1,"version":[5,3,0],"engine":"CYCLES","device":"CPU","mesh_objects":17,
             "triangles":15362,"resolution":[128,128],"samples":8,"threads":2,"setup_seconds":.1,"render_seconds":.2}
+
+def png_bytes():
+    def chunk(kind,payload):
+        return struct.pack(">I",len(payload))+kind+payload+struct.pack(">I",zlib.crc32(kind+payload))
+    return (b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",128,128,8,2,0,0,0))
+            +chunk(b"IDAT",zlib.compress(bytes(128*(128*3+1))))+chunk(b"IEND",b""))
 
 class HardwareTests(unittest.TestCase):
     def test_actual_cpu_known_answer(self):
@@ -23,12 +30,28 @@ class HardwareTests(unittest.TestCase):
         self.assertEqual(x["identity_sha256"],g.sha_json(x["identity"]))
     def test_blender_marker_and_png(self):
         with tempfile.TemporaryDirectory() as t:
-            p=Path(t)/"render.png";p.write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"+struct.pack(">II",128,128)+b"x"*20)
+            p=Path(t)/"render.png";p.write_bytes(png_bytes())
             self.assertEqual(h.blender_accept(blender_marker(),p),blender_marker())
-            for bad in ({"device":"GPU"},{"version":[4,5,0]},{"render_seconds":float("nan")}):
+            for bad in ({"device":"GPU"},{"version":[4,5,0]},{"render_seconds":float("nan")},{"triangles":15361}):
                 with self.assertRaises(ValueError):h.blender_accept({**blender_marker(),**bad},p)
-            p.write_bytes(b"not png")
-            with self.assertRaises(ValueError):h.blender_accept(blender_marker(),p)
+            for bad in (b"not png",png_bytes()[:-1],png_bytes()+b"x",
+                        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"+struct.pack(">II",128,128)+b"x"*20):
+                p.write_bytes(bad)
+                with self.assertRaises(ValueError):h.blender_accept(blender_marker(),p)
+
+    def test_failed_receipt(self):
+        with tempfile.TemporaryDirectory() as t:
+            x=h.Suite(Path(t)/"registry")
+            with patch.object(h,"cpu_run",side_effect=h.EvidenceFailure("private path")):
+                with self.assertRaises(h.RecordedFailure) as caught:x.run("cpu")
+            receipt=caught.exception.receipt
+            self.assertEqual(receipt["result"]["status"],"FAIL")
+            self.assertEqual(x.verify(receipt["id"]),receipt)
+            self.assertNotIn("private path",json.dumps(receipt))
+            self.assertIn("suite_sha256",receipt["source"])
+            with x.store.lock(h.rc.LOCK_ID):
+                with self.assertRaises(h.RecordedFailure) as blocked:x.run("cpu")
+            self.assertEqual(x.verify(blocked.exception.receipt["id"])["result"]["status"],"BLOCKED")
     def test_gpu_software_not_physical(self):
         row={"state":"PASS","id":"a"*32,"mode":"software","gpu":{"classification":"SOFTWARE","matched_device_samples":0,
              "peak_device_utilization_pct":None},"hardware":{"adapter":"llvmpipe"},"metrics":{},"cpu":{}}

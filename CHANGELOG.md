@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — 3.2.5 candidate integrity repair
+
+- Validate complete bounded RGB8 PNG stream, CRCs and exact fixture geometry; reject fabricated headers.
+- Persist sanitized failed/blocked suite attempts and bind receipts to checkout/script provenance.
+- Native physical validation still pending.
+
 ## 3.2.5 — Hardware benchmark suite (3.2.0–3.2.5)
 
 - 3.2.0: Linux hardware baseline, CPU affinity/RAM/cgroup/NVIDIA observation.

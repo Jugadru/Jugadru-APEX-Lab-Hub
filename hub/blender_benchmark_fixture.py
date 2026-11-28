@@ -38,7 +38,8 @@ def main():
     scene.cycles.use_denoising=False;scene.cycles.seed=42
     scene.render.threads_mode="FIXED";scene.render.threads=2
     scene.render.resolution_x=128;scene.render.resolution_y=128;scene.render.resolution_percentage=100
-    scene.render.image_settings.file_format="PNG";scene.render.filepath=str(output)
+    scene.render.image_settings.file_format="PNG";scene.render.image_settings.color_mode="RGB"
+    scene.render.image_settings.color_depth="8";scene.render.filepath=str(output)
     setup=time.perf_counter()-start;start=time.perf_counter()
     bpy.ops.render.render(write_still=True)
     elapsed=time.perf_counter()-start
