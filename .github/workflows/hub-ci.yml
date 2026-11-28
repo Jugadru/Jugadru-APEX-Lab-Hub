@@ -328,6 +328,9 @@ jobs:
       - name: Run AI engineering memory smoke
         working-directory: hub
         run: python3 -B -m tests_ai_memory_smoke
+      - name: Run local resource and cost control smoke
+        working-directory: hub
+        run: python3 -B -m tests_resource_control_smoke
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: Jugadru/apex-asset-factory

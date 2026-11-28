@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.1.8 — Resource & Cost Control
+
+- Local AI execution admission: Linux RAM/CPU/GPU observation, conservative memory headroom, one active run per registry, eight claims per rolling 24h, fixed zero Hub paid API budget and per-process CPU-time ceiling. No hardware isolation or external host billing guarantee.
+
 ## 3.1.7 — AI Engineering Memory
 
 - Private, immutable operator-declared decisions and lessons linked to exact reviewed or rejected cross-agent bundles. Search, supersession, point-in-time source audit and explicit local context selection; separate from verified engineering evidence, no automatic learning or transfer.
