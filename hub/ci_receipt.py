@@ -16,7 +16,7 @@ BASE_STEPS = ("Test contracts and controlled subprocesses",
 ADDITIONAL_STEPS = ("Verify real GitHub CI receipt (previous integrated revision)",
     "Run real bounded experiment queue", "Run real department gateway and GitHub receipt",
     "Run actual infrastructure health snapshot", "Build actual private offline dashboard",
-    "Run real bounded engineering mission", "Audit completed mission evidence", "Run real department intelligence handoff", "Run real engineering knowledge memory", "Run real approved MCP stdio exchange", "Run real local code candidate construction", "Run real advanced geometry adapter", "Run real isolated Godot benchmark", "Run real Engineering Racecraft integration", "Run real multi-role collaboration", "Run real mission control snapshot", "Run real supervised development cycle", "Audit real development cycle evidence", "Run operator-mediated ChatGPT bridge smoke")
+    "Run real bounded engineering mission", "Audit completed mission evidence", "Run real department intelligence handoff", "Run real engineering knowledge memory", "Run real approved MCP stdio exchange", "Run real local code candidate construction", "Run real advanced geometry adapter", "Run real isolated Godot benchmark", "Run real Engineering Racecraft integration", "Run real multi-role collaboration", "Run real mission control snapshot", "Run real supervised development cycle", "Audit real development cycle evidence", "Run operator-mediated ChatGPT bridge smoke", "Run operator-mediated Codex bridge smoke")
 # Historical exceptions only for exact integrated revisions used as regression anchors.
 # Unknown or newer revisions require every current step; never infer policy from API output.
 HISTORICAL = {
@@ -37,6 +37,7 @@ HISTORICAL = {
     "ab0c5e1b5842c1d32c395874308fae4d5c40a28a": 17,
     "4404953445e664f58927762fe13fc77f7f32723e": 18,
     "2c11ab1136ee315f45d3470a09e0cf8e7701addb": 18,
+    "9503d064b39a612edc55fa9eb277a49003068b12": 19,
 }
 STEPS = BASE_STEPS + ADDITIONAL_STEPS
 LIMIT = 2_000_000

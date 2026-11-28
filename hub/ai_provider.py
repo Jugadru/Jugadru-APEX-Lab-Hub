@@ -24,7 +24,7 @@ _PROFILES = (
     Provider("mcp_stdio", "local stdio", "host-selected; unverified", True, "reviewed local context transport"),
     Provider("manual_ai", "operator-mediated local export", "operator-selected; unverified", True, "reviewed operator exchange"),
     Provider("chatgpt", "operator-mediated JSON exchange", "operator-declared; unverified", True, "explicit manual ChatGPT bridge; no account connection"),
-    Provider("codex", "not configured", "unverified", False, "requires reviewed Codex bridge"),
+    Provider("codex", "separate operator-mediated development bridge", "operator-declared; unverified", False, "advisory gateway disabled; use codex_bridge"),
     Provider("local_ai", "not configured", "unverified", False, "requires reviewed local runtime bridge"),
     Provider("remote_mcp", "not configured", "unverified", False, "requires separate authorization"),
     Provider("openai_api", "not configured", "unverified", False, "requires separate authorization"),
@@ -49,4 +49,7 @@ def catalog():
     """Return a fresh offline inventory; never imply a connection or live model."""
     return {"schema": SCHEMA, "providers": [p.describe() for p in _PROFILES],
             "default_provider": None, "external_agents_connected": False,
-            "approval_required": True, "automatic_fallback": False}
+            "approval_required": True, "automatic_fallback": False,
+            "development_bridge": {"provider": "codex", "transport": "manual JSON",
+                "available": True, "target": "hub", "execution_authorized": False,
+                "model_identity_verified": False, "hub_paid_model_calls": 0}}

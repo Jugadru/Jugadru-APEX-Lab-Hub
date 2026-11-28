@@ -41,3 +41,5 @@ No phase begins solely because a folder exists. Test each increment independentl
 - 3.1.0: [External AI Provider Interface](docs/EXTERNAL_AI_PROVIDER_INTERFACE.md): explicit transport capabilities and disabled future providers. Subsequent ChatGPT, Codex and local AI bridges require separate review and evidence.
 
 - 3.1.1: [ChatGPT Context Bridge](docs/CHATGPT_CONTEXT_BRIDGE.md): manual JSON context export and structured advisory import; live external exchange requires operator participation.
+
+- 3.1.2: [Codex Development Bridge](docs/CODEX_DEVELOPMENT_BRIDGE.md): manual scoped candidate intake; live model exchange and other repositories remain separate.
