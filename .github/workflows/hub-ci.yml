@@ -316,6 +316,9 @@ jobs:
       - name: Run bounded local AI adapter smoke
         working-directory: hub
         run: python3 -B -m tests_local_ai_smoke
+      - name: Run supervised AI delegation smoke
+        working-directory: hub
+        run: python3 -B -m tests_ai_delegation_smoke
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: Jugadru/apex-asset-factory

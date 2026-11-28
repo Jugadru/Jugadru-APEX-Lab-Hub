@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.1.4 — AI Task Delegation
+
+- Deterministic single-task routing by explicit goal, department and operator-declared readiness. Exact approved handoff creates only a new unapproved Advisory or Codex proposal. No automatic model invocation, transfer, execution or fallback.
+
 ## 3.1.3 — Local AI Integration
 
 - Operator-bound local llama-completion/GGUF hashes, CPU and experimental hybrid profiles, one-shot approved inference, bounded subprocess and inert advisory output. No downloads, services or paid API; real model and GPU certification pending.

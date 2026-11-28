@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "kind": "advisory",
+  "department": "software",
+  "goal": "review_plan",
+  "evidence_ids": [
+    "00000000000000000000000000000000"
+  ]
+}

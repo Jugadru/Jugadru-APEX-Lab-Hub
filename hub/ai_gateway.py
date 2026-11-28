@@ -93,10 +93,12 @@ class Advisory:
         else:db.execute("UPDATE advisory_cases SET state=?,snapshot=? WHERE id=?",(row["state"],payload,row["id"]))
         seq=db.execute("SELECT COALESCE(MAX(seq),0)+1 FROM advisory_events WHERE id=?",(row["id"],)).fetchone()[0]
         db.execute("INSERT INTO advisory_events VALUES (?,?,?,?,?)",(row["id"],seq,now(),action,payload))
-    def propose(self,req,source,runtime=None):
+    def propose(self,req,source,runtime=None,expected_context=None):
         # Knowledge registry selected explicitly by the trusted operator. Never a model argument.
         k=ReadOnlyMemory(source)
         context=build(req,k)
+        if expected_context is not None:
+            o.require(context==expected_context,"Delegated context changed")
         plan={"context":context,"max_releases":1,"max_context_bytes":MAX_CONTEXT,
               "hub_paid_model_calls":0,"host_cost_enforced":False,"ttl_seconds":TTL}
         if context["provider"]=="local_ai":
