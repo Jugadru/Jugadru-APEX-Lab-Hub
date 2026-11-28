@@ -51,3 +51,5 @@ No phase begins solely because a folder exists. Test each increment independentl
 - 3.1.5: [AI Response Validation](docs/AI_RESPONSE_VALIDATION.md): deterministic integrity and explicit historical claim checks; semantic and independent review remain separate.
 
 - 3.1.6: [Cross-Agent Collaboration](docs/CROSS_AGENT_COLLABORATION.md): supervised collection and QA of three linked contributions; live exchange and memory adoption remain separate.
+
+- 3.1.7: [AI Engineering Memory](docs/AI_ENGINEERING_MEMORY.md): reviewed provenance, declared lessons, historical supersession and local context selection; resource governance remains separate.

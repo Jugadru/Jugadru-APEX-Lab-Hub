@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "collaboration_id": "00000000000000000000000000000000",
+  "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "kind": "lesson",
+  "department": "software",
+  "title": "Review exact scope",
+  "body": "Operator-declared lesson; inspect source and replace example.",
+  "tags": [
+    "scope"
+  ],
+  "supersedes": null
+}
