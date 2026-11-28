@@ -1,0 +1,13 @@
+# Local AI Integration — 3.1.3
+
+Base: d379713651226960ec42aaae80335bdcab7ea924. An explicit one-shot local llama-completion adapter, not an installed model or background service. No downloads, remote model API, tokens, credentials or automatic installation. CLI arguments reviewed against https://github.com/ggml-org/llama.cpp/blob/master/tools/completion/README.md ; actual binary compatibility and model inference are NOT_RUN until operator validates a reviewed build. Trusted runtime and dependent libraries can execute native code: --offline and a reduced environment are not a network or execution sandbox. Run only reviewed binaries/models on an isolated authorized machine. No arbitrary executable or filesystem path accepted from task JSON; operator passes canonical local files separately.
+
+Profiles: cpu = 2 threads, 0 GPU layers; hybrid = 2 threads, 8 GPU layers (experimental request, not verified GPU usage). Both request 4096 context tokens, 256 new tokens, 120-second subprocess timeout, 64 KiB per output stream, no core dumps, GGUF <= 4 GiB. These are requested runtime settings, not RAM/VRAM reservations. Hashing/loading overhead is not included in subprocess timeout. No guarantee of compatibility, prompt token fit, quality or performance. Start with small quantized 1–3B models after checking license, memory and driver support; GTX 1650 physical benchmark is separate.
+
+```sh
+python3 -m hub.ai_gateway --registry PATH local-propose contracts/local_ai.example.json --source MEMORY --runtime /absolute/llama-completion --model /absolute/model.gguf --profile cpu
+python3 -m hub.ai_gateway --registry PATH approve ID --plan-sha256 HASH
+python3 -m hub.ai_gateway --registry PATH local-run ID --plan-sha256 HASH --runtime /absolute/llama-completion --model /absolute/model.gguf --trusted-runtime
+```
+
+Select actual verified memory IDs in manifest; explicit Architect revision metadata denied. Inspect approved plan before executing; hashes bind executable/model bytes and profile, not model identity or linked libraries. Approval expires after 15 minutes; preflight rechecks hashes before claim, execution consumes one attempt; interrupted or failed execution cannot replay. local-recover marks abandoned LOCAL_RUNNING as LOCAL_FAILED after operator inspects child processes. Local runtime output is untrusted advisory text, not executable or validated scientific evidence. No auto-adoption, code writes or promotion. Fixture subprocess test demonstrates adapter and registry, not genuine model inference. Revert code to roll back; preserve private registry history. Existing external/manual bridges unchanged.

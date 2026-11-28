@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.1.3 — Local AI Integration
+
+- Operator-bound local llama-completion/GGUF hashes, CPU and experimental hybrid profiles, one-shot approved inference, bounded subprocess and inert advisory output. No downloads, services or paid API; real model and GPU certification pending.
+
 ## 3.1.2 — Codex Development Bridge
 
 - Manual task packet bound to exact reviewed Hub development state and Git blobs; strict response intake into an unapproved Builder proposal. Separate approval before execution, no model invocation, no network or paid API.

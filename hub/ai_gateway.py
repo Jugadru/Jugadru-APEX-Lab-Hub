@@ -5,10 +5,11 @@ from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 import uuid
 
-from . import gateway as g, knowledge, orchestrator as o, departments, dashboard, ai_provider, chatgpt_bridge
+from . import gateway as g, knowledge, orchestrator as o, departments, dashboard, ai_provider, chatgpt_bridge, local_ai
 from .registry import Registry, encode, ident, now
 
 PROVIDERS=ai_provider.active_transports()
@@ -92,17 +93,23 @@ class Advisory:
         else:db.execute("UPDATE advisory_cases SET state=?,snapshot=? WHERE id=?",(row["state"],payload,row["id"]))
         seq=db.execute("SELECT COALESCE(MAX(seq),0)+1 FROM advisory_events WHERE id=?",(row["id"],)).fetchone()[0]
         db.execute("INSERT INTO advisory_events VALUES (?,?,?,?,?)",(row["id"],seq,now(),action,payload))
-    def propose(self,req,source):
+    def propose(self,req,source,runtime=None):
         # Knowledge registry selected explicitly by the trusted operator. Never a model argument.
         k=ReadOnlyMemory(source)
         context=build(req,k)
         plan={"context":context,"max_releases":1,"max_context_bytes":MAX_CONTEXT,
               "hub_paid_model_calls":0,"host_cost_enforced":False,"ttl_seconds":TTL}
+        if context["provider"]=="local_ai":
+            local_ai.check_context(context)
+            local_ai.check_binding(runtime)
+            plan["local_runtime"]=runtime
+        else:
+            o.require(runtime is None,"Runtime binding only for local AI")
         row={"id":uuid.uuid4().hex,"state":"PROPOSED","created":now(),"plan":plan,
              "plan_sha256":g.sha_json(plan),"releases":0,"merge_authorized":False}
         with self.store.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            o.require(db.execute("SELECT COUNT(*) FROM advisory_cases WHERE state IN ('PROPOSED','APPROVED')").fetchone()[0]<MAX_ACTIVE,"Advisory queue full")
+            o.require(db.execute("SELECT COUNT(*) FROM advisory_cases WHERE state IN ('PROPOSED','APPROVED','LOCAL_RUNNING')").fetchone()[0]<MAX_ACTIVE,"Advisory queue full")
             self._save(db,row,"propose",True)
         return row
     def approve(self,sid,expected):
@@ -119,6 +126,7 @@ class Advisory:
                   row["plan"]["context"]["provider"]==provider,"Approved one-shot context required")
         o.require(datetime.now(timezone.utc)<datetime.fromisoformat(row["approval"]["expires"]),"Approval expired")
     def release(self,sid,expected,provider):
+        o.require(provider!="local_ai","Use approved local-run route")
         with self.store.lock(sid),self.store.connect() as db:
             db.execute("BEGIN IMMEDIATE");row=self._get(db,sid)
             self.ready(row,expected,provider)
@@ -145,7 +153,7 @@ class Advisory:
         with self.store.lock(sid),self.store.connect() as db:
             db.execute("BEGIN IMMEDIATE");row=self._get(db,sid)
             o.require(row["state"]=="RELEASED" and expected==row["plan_sha256"],"Released exact context required")
-            o.require(row["plan"]["context"]["provider"]!="chatgpt","Use structured ChatGPT import")
+            o.require(row["plan"]["context"]["provider"] not in ("chatgpt","local_ai"),"Use provider-specific route")
             row.update(state="RECORDED",advisory={"text":advice,"sha256":g.sha_json(advice),"at":now(),
                 "authority":"untrusted operator-imported advisory text","execution_authorized":False})
             self._save(db,row,"record");return row
@@ -164,6 +172,36 @@ class Advisory:
                 "execution_authorized":False,"model_identity_verified":False,
                 "response":checked,"response_sha256":g.sha_json(checked)})
             self._save(db,row,"record_chatgpt");return row
+    def run_local(self,sid,expected,executable,model):
+        # Claim before execution; one attempt even after failure or interruption.
+        with self.store.lock(sid):
+            with self.store.connect() as db:
+                db.execute("BEGIN IMMEDIATE");row=self._get(db,sid)
+                self.ready(row,expected,"local_ai")
+                binding=row["plan"]["local_runtime"]
+                local_ai.check_context(row["plan"]["context"])
+                local_ai.check_binding(binding)
+                o.require(local_ai.bind(executable,model,binding["profile"])==binding,"Runtime/model digest mismatch")
+                o.require(datetime.now(timezone.utc)<datetime.fromisoformat(row["approval"]["expires"]),"Approval expired during binding")
+                row.update(state="LOCAL_RUNNING",releases=1,released_at=now(),delivery_confirmed=False)
+                self._save(db,row,"local_claim")
+            try:
+                text,metrics=local_ai.infer(executable,model,binding,row["plan"]["context"])
+                row.update(state="RECORDED",local_run={"status":"PASS",**metrics},
+                    advisory={"text":text,"sha256":g.sha_json(text),"at":now(),
+                              "authority":"untrusted local runtime output; model identity unverified",
+                              "execution_authorized":False,"model_identity_verified":False})
+            except (ValueError,OSError,TypeError,KeyError,subprocess.SubprocessError) as exc:
+                row.update(state="LOCAL_FAILED",local_run={"status":"BLOCKED","reason":type(exc).__name__})
+            with self.store.connect() as db:
+                db.execute("BEGIN IMMEDIATE");self._save(db,row,"local_finish")
+            return row
+    def recover_local(self,sid):
+        with self.store.lock(sid),self.store.connect() as db:
+            db.execute("BEGIN IMMEDIATE");row=self._get(db,sid)
+            o.require(row["state"]=="LOCAL_RUNNING","Only interrupted local run may be recovered")
+            row.update(state="LOCAL_FAILED",local_run={"status":"BLOCKED","reason":"Interrupted; inspect processes; no replay"})
+            self._save(db,row,"local_recover");return row
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument("--registry",required=True,type=Path)
@@ -177,11 +215,21 @@ def main():
     for n in ("chatgpt-export","chatgpt-import"):
         q=sub.add_parser(n);q.add_argument("id");q.add_argument("--plan-sha256",required=True)
         if n=="chatgpt-import":q.add_argument("response",type=Path)
+    q=sub.add_parser("local-propose");q.add_argument("manifest",type=Path);q.add_argument("--source",required=True,type=Path)
+    q.add_argument("--runtime",required=True,type=Path);q.add_argument("--model",required=True,type=Path)
+    q.add_argument("--profile",choices=sorted(local_ai.PROFILES),required=True)
+    q=sub.add_parser("local-run");q.add_argument("id");q.add_argument("--plan-sha256",required=True)
+    q.add_argument("--runtime",required=True,type=Path);q.add_argument("--model",required=True,type=Path)
+    q.add_argument("--trusted-runtime",action="store_true",required=True)
+    sub.add_parser("local-recover").add_argument("id")
     a=p.parse_args()
     try:
         h=Advisory(a.registry)
         if a.mode=="catalog":out=catalog()
         elif a.mode=="propose":out=h.propose(g.read_request(a.manifest),a.source)
+        elif a.mode=="local-propose":out=h.propose(g.read_request(a.manifest),a.source,local_ai.bind(a.runtime,a.model,a.profile))
+        elif a.mode=="local-run":out=h.run_local(a.id,a.plan_sha256,a.runtime,a.model)
+        elif a.mode=="local-recover":out=h.recover_local(a.id)
         elif a.mode=="approve":out=h.approve(a.id,a.plan_sha256)
         elif a.mode=="release":out=h.release(a.id,a.plan_sha256,"manual_ai")
         elif a.mode=="chatgpt-export":out=h.release(a.id,a.plan_sha256,"chatgpt")
@@ -191,7 +239,7 @@ def main():
             o.require(len(raw)<=16000,"Advisory text too large")
             out=h.record(a.id,a.plan_sha256,raw.decode("utf-8"))
         else:out=getattr(h,"get" if a.mode=="show" else a.mode)(a.id)
-        print(json.dumps(out,indent=2,ensure_ascii=True));return 0
-    except (ValueError,OSError,KeyError,TypeError,AttributeError,sqlite3.Error):
+        print(json.dumps(out,indent=2,ensure_ascii=True));return 1 if a.mode=="local-run" and out["state"]!="RECORDED" else 0
+    except (ValueError,OSError,KeyError,TypeError,AttributeError,sqlite3.Error,subprocess.SubprocessError):
         print("APEX_ADVISORY_BLOCKED: invalid source, scope, approval or state",file=sys.stderr);return 2
 if __name__=="__main__":raise SystemExit(main())

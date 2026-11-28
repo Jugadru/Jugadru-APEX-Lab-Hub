@@ -25,7 +25,7 @@ _PROFILES = (
     Provider("manual_ai", "operator-mediated local export", "operator-selected; unverified", True, "reviewed operator exchange"),
     Provider("chatgpt", "operator-mediated JSON exchange", "operator-declared; unverified", True, "explicit manual ChatGPT bridge; no account connection"),
     Provider("codex", "separate operator-mediated development bridge", "operator-declared; unverified", False, "advisory gateway disabled; use codex_bridge"),
-    Provider("local_ai", "not configured", "unverified", False, "requires reviewed local runtime bridge"),
+    Provider("local_ai", "local llama-completion subprocess", "operator-bound GGUF digest; unverified model identity", True, "explicit trusted runtime/model and exact approval; no download"),
     Provider("remote_mcp", "not configured", "unverified", False, "requires separate authorization"),
     Provider("openai_api", "not configured", "unverified", False, "requires separate authorization"),
     Provider("other_api", "not configured", "unverified", False, "requires separate authorization"),
