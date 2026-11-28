@@ -23,7 +23,7 @@ class Provider:
 _PROFILES = (
     Provider("mcp_stdio", "local stdio", "host-selected; unverified", True, "reviewed local context transport"),
     Provider("manual_ai", "operator-mediated local export", "operator-selected; unverified", True, "reviewed operator exchange"),
-    Provider("chatgpt", "not configured", "unverified", False, "requires reviewed ChatGPT bridge"),
+    Provider("chatgpt", "operator-mediated JSON exchange", "operator-declared; unverified", True, "explicit manual ChatGPT bridge; no account connection"),
     Provider("codex", "not configured", "unverified", False, "requires reviewed Codex bridge"),
     Provider("local_ai", "not configured", "unverified", False, "requires reviewed local runtime bridge"),
     Provider("remote_mcp", "not configured", "unverified", False, "requires separate authorization"),

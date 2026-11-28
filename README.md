@@ -1,4 +1,4 @@
-# APEX Lab Hub — 3.1.0
+# APEX Lab Hub — 3.1.1
 
 Autonomous Development Orchestrator for the APEX Motorsport simulation ecosystem.
 
@@ -66,3 +66,5 @@ Local candidate construction: [automated code development](docs/AUTOMATED_CODE_D
 [Final system audit and original handoff continuity](docs/FINAL_SYSTEM_AUDIT.md).
 
 [External AI provider interface (offline, fail-closed)](docs/EXTERNAL_AI_PROVIDER_INTERFACE.md).
+
+[ChatGPT Context Bridge — manual JSON exchange](docs/CHATGPT_CONTEXT_BRIDGE.md).

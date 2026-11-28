@@ -39,3 +39,5 @@ No phase begins solely because a folder exists. Test each increment independentl
 - 3.0.1: [Final System Audit](docs/FINAL_SYSTEM_AUDIT.md): focused original handoff continuity and actual evidence tamper regression; external AI and physical benchmarks remain separate.
 
 - 3.1.0: [External AI Provider Interface](docs/EXTERNAL_AI_PROVIDER_INTERFACE.md): explicit transport capabilities and disabled future providers. Subsequent ChatGPT, Codex and local AI bridges require separate review and evidence.
+
+- 3.1.1: [ChatGPT Context Bridge](docs/CHATGPT_CONTEXT_BRIDGE.md): manual JSON context export and structured advisory import; live external exchange requires operator participation.

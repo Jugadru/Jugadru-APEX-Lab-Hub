@@ -8,7 +8,7 @@ import sqlite3
 import sys
 import uuid
 
-from . import gateway as g, knowledge, orchestrator as o, departments, dashboard, ai_provider
+from . import gateway as g, knowledge, orchestrator as o, departments, dashboard, ai_provider, chatgpt_bridge
 from .registry import Registry, encode, ident, now
 
 PROVIDERS=ai_provider.active_transports()
@@ -123,8 +123,13 @@ class Advisory:
             context=row["plan"]["context"]
             o.require(len(encode(context).encode())<=MAX_CONTEXT,"Context budget exceeded")
             # Mark consumed before returning bytes. Loss of delivery is not replayed.
+            bridge=chatgpt_bridge.packet(row) if provider=="chatgpt" else None
             row.update(state="RELEASED",releases=1,released_at=now(),delivery_confirmed=False)
+            if bridge is not None:
+                row["bridge_packet_sha256"]=g.sha_json(bridge)
             self._save(db,row,"release")
+            if bridge is not None:
+                return bridge
             return {"case_id":sid,"plan_sha256":expected,"context":context,
                     "delivery":"release recorded; downstream receipt not confirmed"}
     def cancel(self,sid):
@@ -138,9 +143,25 @@ class Advisory:
         with self.store.lock(sid),self.store.connect() as db:
             db.execute("BEGIN IMMEDIATE");row=self._get(db,sid)
             o.require(row["state"]=="RELEASED" and expected==row["plan_sha256"],"Released exact context required")
+            o.require(row["plan"]["context"]["provider"]!="chatgpt","Use structured ChatGPT import")
             row.update(state="RECORDED",advisory={"text":advice,"sha256":g.sha_json(advice),"at":now(),
                 "authority":"untrusted operator-imported advisory text","execution_authorized":False})
             self._save(db,row,"record");return row
+    def record_chatgpt(self,sid,expected,raw):
+        with self.store.lock(sid),self.store.connect() as db:
+            db.execute("BEGIN IMMEDIATE");row=self._get(db,sid)
+            o.require(row["state"]=="RELEASED" and row["releases"]==1 and
+                      expected==row["plan_sha256"] and row["plan"]["context"]["provider"]=="chatgpt",
+                      "Released exact ChatGPT context required")
+            o.require(row["bridge_packet_sha256"]==g.sha_json(chatgpt_bridge.packet(row)),
+                      "Bridge packet digest mismatch")
+            checked=chatgpt_bridge.response(row,raw)
+            row.update(state="RECORDED",advisory={"text":checked["recommendation"],
+                "sha256":g.sha_json(checked["recommendation"]),"at":now(),
+                "authority":"untrusted operator-imported ChatGPT-declared advisory",
+                "execution_authorized":False,"model_identity_verified":False,
+                "response":checked,"response_sha256":g.sha_json(checked)})
+            self._save(db,row,"record_chatgpt");return row
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument("--registry",required=True,type=Path)
@@ -151,6 +172,9 @@ def main():
         q=sub.add_parser(n);q.add_argument("id")
         if n in ("approve","release","record"):q.add_argument("--plan-sha256",required=True)
         if n=="record":q.add_argument("advice",type=Path)
+    for n in ("chatgpt-export","chatgpt-import"):
+        q=sub.add_parser(n);q.add_argument("id");q.add_argument("--plan-sha256",required=True)
+        if n=="chatgpt-import":q.add_argument("response",type=Path)
     a=p.parse_args()
     try:
         h=Advisory(a.registry)
@@ -158,6 +182,8 @@ def main():
         elif a.mode=="propose":out=h.propose(g.read_request(a.manifest),a.source)
         elif a.mode=="approve":out=h.approve(a.id,a.plan_sha256)
         elif a.mode=="release":out=h.release(a.id,a.plan_sha256,"manual_ai")
+        elif a.mode=="chatgpt-export":out=h.release(a.id,a.plan_sha256,"chatgpt")
+        elif a.mode=="chatgpt-import":out=h.record_chatgpt(a.id,a.plan_sha256,chatgpt_bridge.read_response(a.response))
         elif a.mode=="record":
             with a.advice.open("rb") as f:raw=f.read(16001)
             o.require(len(raw)<=16000,"Advisory text too large")

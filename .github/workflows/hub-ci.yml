@@ -304,6 +304,9 @@ jobs:
       - name: Run real approved MCP stdio exchange
         working-directory: hub
         run: python3 -B -m tests_mcp_smoke
+      - name: Run operator-mediated ChatGPT bridge smoke
+        working-directory: hub
+        run: python3 -B -m tests_chatgpt_smoke
       - name: Run real local code candidate construction
         working-directory: hub
         run: python3 -B -m tests_code_smoke

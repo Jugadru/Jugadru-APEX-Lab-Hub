@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.1.1 — ChatGPT Context Bridge
+
+- Operator-mediated ChatGPT JSON packet and bounded structured response import, exact case/plan/context binding, one-shot export, no execution, network or paid API. No authenticated model identity or automatic account connection.
+
 ## 3.1.0 — External AI Provider Interface
 
 - Versioned offline provider catalog and fail-closed selection at proposal and release. Reuse existing schema-1 one-shot approval; ChatGPT, Codex, local models and remote APIs remain disabled. No live model or paid calls.
