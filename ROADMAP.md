@@ -49,3 +49,5 @@ No phase begins solely because a folder exists. Test each increment independentl
 - 3.1.4: [AI Task Delegation](docs/AI_TASK_DELEGATION.md): supervised single-task selection and proposal handoff; response validation and multi-agent collaboration remain separate.
 
 - 3.1.5: [AI Response Validation](docs/AI_RESPONSE_VALIDATION.md): deterministic integrity and explicit historical claim checks; semantic and independent review remain separate.
+
+- 3.1.6: [Cross-Agent Collaboration](docs/CROSS_AGENT_COLLABORATION.md): supervised collection and QA of three linked contributions; live exchange and memory adoption remain separate.

@@ -1,4 +1,4 @@
-# APEX Lab Hub — 3.1.5
+# APEX Lab Hub — 3.1.6
 
 Autonomous Development Orchestrator for the APEX Motorsport simulation ecosystem.
 
@@ -76,3 +76,5 @@ Local candidate construction: [automated code development](docs/AUTOMATED_CODE_D
 [AI Task Delegation — supervised deterministic routing](docs/AI_TASK_DELEGATION.md).
 
 [AI Response Validation — read-only integrity and explicit claim checks](docs/AI_RESPONSE_VALIDATION.md).
+
+[Cross-Agent Collaboration — linked supervised contribution review](docs/CROSS_AGENT_COLLABORATION.md).

@@ -322,6 +322,9 @@ jobs:
       - name: Run read-only AI response validation smoke
         working-directory: hub
         run: python3 -B -m tests_ai_validation_smoke
+      - name: Run supervised cross-agent collaboration smoke
+        working-directory: hub
+        run: python3 -B -m tests_ai_collaboration_smoke
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: Jugadru/apex-asset-factory
