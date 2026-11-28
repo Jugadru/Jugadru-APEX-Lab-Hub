@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 import platform
 import sqlite3
+import shutil
+import tempfile
 import statistics
 import struct
 import subprocess
@@ -92,10 +94,49 @@ def drm_devices():
         try:
             vendor=(p/"device/vendor").read_text().strip();device=(p/"device/device").read_text().strip()
             if len(vendor)!=6 or len(device)!=6:continue
-            rows.append({"vendor_id":vendor,"device_id":device,"pci_address":p.joinpath("device").resolve().name,
+            rows.append({"vendor_id":vendor,"device_id":device,"pci_address":p.joinpath("device").resolve().name if godot.PCI.fullmatch(p.joinpath("device").resolve().name) else None,
                          "vendor": {"0x10de":"NVIDIA","0x1002":"AMD","0x8086":"Intel"}.get(vendor,"OTHER")})
         except OSError:pass
     return rows
+
+def cpu_thermal():
+    rows=[]
+    # Restrict to recognizable CPU sensor providers; no hostname or arbitrary labels.
+    for device in sorted(Path("/sys/class/hwmon").glob("hwmon*"))[:64]:
+        try:name=(device/"name").read_text().strip()
+        except OSError:continue
+        if name not in ("coretemp","k10temp","zenpower","cpu_thermal","x86_pkg_temp"):continue
+        for sensor in sorted(device.glob("temp*_input"))[:64]:
+            try:
+                value=int(sensor.read_text())
+                if -50000<=value<=150000:rows.append({"provider":name,"celsius":value/1000})
+            except (OSError,ValueError):pass
+    return {"status":"OBSERVED" if rows else "NOT_RUN","sensors":rows[:64],
+            "scope":"recognized CPU temperature sensors; no throttle attribution"}
+
+def storage_probe(root,blocks=8):
+    """Opt-in bounded registry-volume I/O; no raw-device access or cache eviction."""
+    o.require(type(blocks) is int and 1<=blocks<=8,"Invalid storage workload")
+    total=blocks*1024**2
+    o.require(shutil.disk_usage(root).free>=64*1024**2,"Storage headroom unavailable")
+    block=bytes(range(256))*4096;expected=hashlib.sha256()
+    start=time.perf_counter()
+    with tempfile.TemporaryFile(dir=root,mode="w+b") as stream:
+        for _ in range(blocks):
+            stream.write(block);expected.update(block)
+        stream.flush();os.fsync(stream.fileno())
+        write_seconds=time.perf_counter()-start
+        stream.seek(0);digest=hashlib.sha256();read_bytes=0;start=time.perf_counter()
+        while True:
+            raw=stream.read(1024**2)
+            if not raw:break
+            read_bytes+=len(raw);digest.update(raw)
+        read_seconds=time.perf_counter()-start
+    if read_bytes!=total or digest.digest()!=expected.digest():raise EvidenceFailure("Storage roundtrip mismatch")
+    o.require(write_seconds>0 and read_seconds>0,"Invalid storage timing")
+    return {"status":"PASS","bytes":total,"write_fsync_seconds":write_seconds,"read_seconds":read_seconds,
+            "write_fsync_mib_per_second":blocks/write_seconds,"read_mib_per_second":blocks/read_seconds,
+            "sha256":digest.hexdigest(),"scope":"small temporary registry-volume file; read can be OS cached; not raw-disk speed"}
 
 def baseline():
     snap=rc.probe()
@@ -113,7 +154,7 @@ def baseline():
               "nvidia":[{"name":d["name"],"driver":d["driver"],"vram_total_mib":d["vram_total_mib"]} for d in devices]}
     return {"status":"PASS" if snap["cpu"]["status"]==snap["ram"]["status"]=="OBSERVED" else "INCONCLUSIVE",
             "identity":identity,"identity_sha256":g.sha_json(identity),"snapshot":snap,
-            "nvidia_telemetry":devices,"cpu_topology":cpu_topology(),"drm_devices":drm_devices(),
+            "nvidia_telemetry":devices,"cpu_topology":cpu_topology(),"drm_devices":drm_devices(),"cpu_thermal":cpu_thermal(),
             "scope":"observed host or container; no hardware ownership assertion"}
 
 def cpu_job(index):
@@ -344,7 +385,9 @@ def source_identity():
             clean=not bool(git("status","--porcelain","--untracked-files=normal"))
     except (OSError,ValueError,subprocess.SubprocessError):pass
     return {"git_revision":revision,"checkout_clean":clean,
-            "suite_sha256":o.digest(Path(__file__).resolve()),"fixture_sha256":o.digest(FIXTURE)}
+            "suite_sha256":o.digest(Path(__file__).resolve()),"fixture_sha256":o.digest(FIXTURE),
+            "components_sha256":{name:o.digest(FIXTURE.parent/name) for name in
+                ("benchmark.py","benchmark_scene.gd","local_ai.py","resource_control.py","geometry.py","graphics.py")}}
 
 class Suite:
     def __init__(self,root):
@@ -373,7 +416,7 @@ class Suite:
             try:
                 result=self._run(stage,sid,**kw)
                 current=source_identity()
-                if any(source[k]!=current[k] for k in ("git_revision","suite_sha256","fixture_sha256")):
+                if any(source[k]!=current[k] for k in ("git_revision","suite_sha256","fixture_sha256","components_sha256")):
                     raise EvidenceFailure("Benchmark source changed during attempt")
             except (ValueError,OSError,TypeError,KeyError,AttributeError,IndexError,subprocess.SubprocessError) as exc:
                 result={"status":"FAIL" if isinstance(exc,EvidenceFailure) else "BLOCKED",
@@ -406,7 +449,9 @@ class Suite:
                 result=ai_result(self.store.root,case)
             else:
                 with self.store.lock(rc.LOCK_ID):
-                    if stage=="baseline":result=baseline()
+                    if stage=="baseline":
+                        result=baseline()
+                        if kw.get("storage",False):result["storage"]=storage_probe(self.store.root)
                     elif stage=="cpu":
                         base=baseline();result=cpu_run(base["identity"]["affinity_threads"],kw.get("extended",False))
                         result["baseline"]=base
@@ -461,7 +506,8 @@ class Suite:
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument("--registry",type=Path,required=True)
     s=p.add_subparsers(dest="stage",required=True)
-    s.add_parser("baseline");s.add_parser("cpu").add_argument("--extended",action="store_true")
+    s.add_parser("baseline").add_argument("--storage",action="store_true")
+    s.add_parser("cpu").add_argument("--extended",action="store_true")
     for name in ("gpu","godot","blender"):
         q=s.add_parser(name);q.add_argument("--runtime",type=Path);q.add_argument("--runtime-sha256")
         q.add_argument("--trusted-runtime",action="store_true")
@@ -472,7 +518,8 @@ def main():
             q.add_argument("--asset-budget",type=int,default=8000)
             q.add_argument("--trusted-factory",action="store_true")
             q.add_argument("--samples",type=int,choices=sorted(godot.SAMPLES),default=120)
-            q.add_argument("--mode",choices=sorted(godot.MODES),default="headless")
+            q.add_argument("--mode",choices=["render"] if name=="gpu" else sorted(godot.MODES),
+                           default="render" if name=="gpu" else "headless")
     q=s.add_parser("ai");q.add_argument("--case-id",required=True);q.add_argument("--runtime",type=Path)
     q.add_argument("--model",type=Path);q.add_argument("--plan-sha256");q.add_argument("--trusted-runtime",action="store_true")
     s.add_parser("verify").add_argument("id")

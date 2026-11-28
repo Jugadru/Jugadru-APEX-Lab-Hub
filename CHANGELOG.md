@@ -10,6 +10,7 @@
 - Expose explicit reviewed GLB/Factory binding for Godot and GPU stage; reverify renderer, fixture and asset evidence.
 - Observe local runtime PID memory, first stdout and optional prompt/offload declarations without asserting real model or GPU proof.
 - Add optional native address-space ceilings and durable interrupted-attempt journal/recovery without replay.
+- Add optional small registry-volume I/O measurement and recognized CPU thermal observation; bind component hashes.
 - Native physical validation still pending.
 
 ## 3.2.5 — Hardware benchmark suite (3.2.0–3.2.5)

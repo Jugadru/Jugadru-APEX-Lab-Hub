@@ -40,6 +40,15 @@ class HardwareTests(unittest.TestCase):
     def test_baseline(self):
         x=h.baseline();self.assertIn(x["status"],("PASS","INCONCLUSIVE"))
         self.assertEqual(x["identity_sha256"],g.sha_json(x["identity"]))
+    def test_storage_bounded_roundtrip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            with self.assertRaises(ValueError):h.storage_probe(root,0)
+            if h.shutil.disk_usage(root).free>=64*1024**2:
+                receipt=h.storage_probe(root,1)
+                self.assertEqual(receipt["bytes"],1024**2)
+                self.assertGreater(receipt["read_seconds"],0)
+                self.assertEqual(list(root.iterdir()),[])
     def test_cgroup_quota_visible_ancestors(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)/"cg";root.mkdir();child=root/"child";child.mkdir()
