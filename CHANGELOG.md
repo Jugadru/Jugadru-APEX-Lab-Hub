@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.1.2 — Codex Development Bridge
+
+- Manual task packet bound to exact reviewed Hub development state and Git blobs; strict response intake into an unapproved Builder proposal. Separate approval before execution, no model invocation, no network or paid API.
+
 ## 3.1.1 — ChatGPT Context Bridge
 
 - Operator-mediated ChatGPT JSON packet and bounded structured response import, exact case/plan/context binding, one-shot export, no execution, network or paid API. No authenticated model identity or automatic account connection.
