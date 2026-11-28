@@ -39,3 +39,7 @@ Hosted CI: actual Linux baseline/CPU and existing actual Godot headless/software
 ### Candidate integrity repair (unreleased)
 
 Schema-2 receipts bind source revision/cleanliness and script hashes. Failed acceptance checks are `FAIL`; blocked attempts are retained with sanitized reason codes. Legacy receipts remain readable; new Blender evidence is revalidated. Registry failure or abrupt death can still prevent terminal receipts. No native run is implied.
+
+### Candidate hardware observation repair (unreleased)
+
+Visible cgroup v2 CPU quota, affinity topology, selected instruction flags, CPU frequency/cache, DRM PCI vendor/device discovery and optional NVIDIA temperature, power and clock counters are recorded. Missing counters remain null. Exact normalized adapter name and unique PCI candidate distinguish duplicate GPU names; this is not a renderer-to-PCI proof. The physical GPU stage remains INCONCLUSIVE until process-attributed evidence exists, even if whole-device observation is PASS. No automatic GPU workload or offload certification.

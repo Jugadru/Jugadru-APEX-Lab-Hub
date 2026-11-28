@@ -28,6 +28,17 @@ class HardwareTests(unittest.TestCase):
     def test_baseline(self):
         x=h.baseline();self.assertIn(x["status"],("PASS","INCONCLUSIVE"))
         self.assertEqual(x["identity_sha256"],g.sha_json(x["identity"]))
+    def test_cgroup_quota_visible_ancestors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)/"cg";root.mkdir();child=root/"child";child.mkdir()
+            membership=Path(tmp)/"membership";membership.write_text("0::/child\n")
+            (root/"cpu.max").write_text("150000 100000")
+            (child/"cpu.max").write_text("max 100000")
+            self.assertEqual(h.cpu_quota(root,membership),{"status":"LIMITED","cores":1.5})
+            (child/"cpu.max").write_text("50000 100000")
+            self.assertEqual(h.cpu_quota(root,membership)["cores"],0.5)
+            (child/"cpu.max").write_text("broken")
+            self.assertEqual(h.cpu_quota(root,membership)["status"],"INCONCLUSIVE")
     def test_blender_marker_and_png(self):
         with tempfile.TemporaryDirectory() as t:
             p=Path(t)/"render.png";p.write_bytes(png_bytes())
@@ -58,9 +69,13 @@ class HardwareTests(unittest.TestCase):
         with self.assertRaises(ValueError):h.godot_result(row,True)
         row["mode"]="render"
         self.assertEqual(h.godot_result(row,True)["status"],"INCONCLUSIVE")
-        row["gpu"]={"classification":"NVIDIA_OBSERVED","matched_device_samples":1,"peak_device_utilization_pct":20}
+        row["gpu"]={"classification":"NVIDIA_OBSERVED","matched_device_samples":1,"peak_device_utilization_pct":20,
+                    "identity_method":"UNIQUE_PCI_CANDIDATE"}
         row["hardware"]["adapter"]="NVIDIA GeForce GTX 1650"
-        self.assertTrue(h.godot_result(row,True)["reference_gtx1650"])
+        observed=h.godot_result(row,True)
+        self.assertTrue(observed["reference_gtx1650"])
+        self.assertEqual(observed["observation_status"],"PASS")
+        self.assertEqual(observed["status"],"INCONCLUSIVE")
         row["gpu"]["peak_device_utilization_pct"]=0
         self.assertEqual(h.godot_result(row,True)["status"],"INCONCLUSIVE")
     def test_runtime_timing_optional(self):

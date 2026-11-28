@@ -28,6 +28,75 @@ JOBS=4
 # A standard known-answer vector for PBKDF2-HMAC-SHA256 (one iteration).
 KAT="120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b"
 
+def cpu_quota(root=Path("/sys/fs/cgroup"),membership=Path("/proc/self/cgroup")):
+    """Effective visible cgroup v2 CPU quota, separate from affinity."""
+    try:
+        line=next(x for x in membership.read_text().splitlines() if x.startswith("0::"))
+        group=root/line[3:].lstrip("/")
+        if not group.is_dir() or not group.resolve().is_relative_to(root.resolve()):return {"status":"INCONCLUSIVE","cores":None}
+        bounds=[];observed=False
+        for p in (group,*group.parents):
+            if not p.is_relative_to(root):break
+            f=p/"cpu.max"
+            if not f.is_file():continue
+            quota,period=f.read_text().split()
+            period=int(period);o.require(period>0,"Invalid CPU period")
+            observed=True
+            if quota!="max":
+                n=int(quota);o.require(n>0,"Invalid CPU quota");bounds.append(n/period)
+        return {"status":"LIMITED" if bounds else "UNLIMITED_VISIBLE" if observed else "INCONCLUSIVE",
+                "cores":min(bounds) if bounds else None}
+    except (OSError,ValueError,StopIteration):return {"status":"INCONCLUSIVE","cores":None}
+
+def cpu_topology():
+    try:affinity=sorted(os.sched_getaffinity(0))
+    except (OSError,AttributeError):affinity=[]
+    cores=set();packages=set();freq=[];cache={}
+    for i in affinity[:4096]:
+        p=Path("/sys/devices/system/cpu")/("cpu"+str(i))
+        try:
+            package=int((p/"topology/physical_package_id").read_text())
+            core=int((p/"topology/core_id").read_text())
+            if package>=0 and core>=0:cores.add((package,core));packages.add(package)
+        except (OSError,ValueError):pass
+        try:
+            n=int((p/"cpufreq/scaling_cur_freq").read_text())
+            if n>0:freq.append(n)
+        except (OSError,ValueError):pass
+        if i==affinity[0]:
+            for entry in sorted((p/"cache").glob("index*")):
+                try:
+                    level=int((entry/"level").read_text());kind=(entry/"type").read_text().strip()
+                    size=(entry/"size").read_text().strip()
+                    if level in (1,2,3,4) and kind in ("Data","Instruction","Unified") and len(size)<=16:
+                        cache[str(level)+"_"+kind]=size
+                except (OSError,ValueError):pass
+    flags=set()
+    try:
+        for line in Path("/proc/cpuinfo").read_text().splitlines():
+            if line.split(":",1)[0].strip() in ("flags","Features") and ":" in line:
+                flags=set(line.split(":",1)[1].split());break
+    except OSError:pass
+    quota=cpu_quota()
+    return {"affinity_threads":len(affinity) or None,"observed_physical_cores":len(cores) or None,
+            "observed_packages":len(packages) or None,"topology_complete":bool(affinity) and len(cores)>0,
+            "visible_cpu_quota":quota,"effective_cpu_upper_bound":min(len(affinity),quota["cores"])
+            if affinity and quota["cores"] is not None else len(affinity) if affinity else None,
+            "frequency_khz_min":min(freq,default=None),"frequency_khz_max":max(freq,default=None),
+            "cache_first_cpu":cache,"instruction_flags_observed":sorted(flags & {"sse","sse2","sse4_1","sse4_2","avx","avx2","avx512f","fma","asimd","neon"})}
+
+def drm_devices():
+    rows=[]
+    for p in sorted(Path("/sys/class/drm").glob("card*"))[:64]:
+        if not p.name[4:].isdigit():continue
+        try:
+            vendor=(p/"device/vendor").read_text().strip();device=(p/"device/device").read_text().strip()
+            if len(vendor)!=6 or len(device)!=6:continue
+            rows.append({"vendor_id":vendor,"device_id":device,"pci_address":p.joinpath("device").resolve().name,
+                         "vendor": {"0x10de":"NVIDIA","0x1002":"AMD","0x8086":"Intel"}.get(vendor,"OTHER")})
+        except OSError:pass
+    return rows
+
 def baseline():
     snap=rc.probe()
     devices=godot.nvidia()
@@ -44,7 +113,8 @@ def baseline():
               "nvidia":[{"name":d["name"],"driver":d["driver"],"vram_total_mib":d["vram_total_mib"]} for d in devices]}
     return {"status":"PASS" if snap["cpu"]["status"]==snap["ram"]["status"]=="OBSERVED" else "INCONCLUSIVE",
             "identity":identity,"identity_sha256":g.sha_json(identity),"snapshot":snap,
-            "nvidia_telemetry":devices,"scope":"observed host or container; no hardware ownership assertion"}
+            "nvidia_telemetry":devices,"cpu_topology":cpu_topology(),"drm_devices":drm_devices(),
+            "scope":"observed host or container; no hardware ownership assertion"}
 
 def cpu_job(index):
     return hashlib.pbkdf2_hmac("sha256",b"APEX CPU v1",("apex-salt-%d"%index).encode(),ITERATIONS).hex()
@@ -152,9 +222,11 @@ def godot_result(row,physical=False):
         o.require(row["mode"]=="render","Physical path requires render mode")
         gpu=row["gpu"];adapter=row["hardware"]["adapter"]
         observed=(gpu["classification"]=="NVIDIA_OBSERVED" and gpu["matched_device_samples"]>0
+                  and gpu.get("identity_method")=="UNIQUE_PCI_CANDIDATE"
                   and gpu["peak_device_utilization_pct"] is not None and gpu["peak_device_utilization_pct"]>0)
-        status="PASS" if observed else "INCONCLUSIVE"
-        return {"status":status,"benchmark_id":row["id"],"benchmark_sha256":g.sha_json(row),
+        # Whole-device activity cannot attribute GPU execution to this process.
+        return {"status":"INCONCLUSIVE","observation_status":"PASS" if observed else "INCONCLUSIVE",
+                "process_gpu_attribution":"NOT_RUN","benchmark_id":row["id"],"benchmark_sha256":g.sha_json(row),
                 "gpu":gpu,"adapter":adapter,"reference_gtx1650":observed and "gtx 1650" in adapter.lower(),
                 "metrics":row["metrics"],"process":row["cpu"],
                 "scope":"rendered workload and matched whole-device NVIDIA telemetry; not proof of user's physical machine or per-process GPU time"}

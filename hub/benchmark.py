@@ -1,5 +1,7 @@
 """Bounded, isolated Godot render benchmark and evidence-based frame statistics."""
 import argparse
+import csv
+import re
 import json
 import math
 import os
@@ -73,22 +75,40 @@ def accept(data,mode,profile,count,asset):
         result["frame_budget"]="60_FPS_TARGET" if result["p95_ms"]<=1000/60 else "30_FPS_TARGET" if result["p95_ms"]<=1000/30 else "BELOW_TARGET"
     return result
 
+PCI=re.compile(r"[0-9a-fA-F]{4,8}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7]\Z")
+
+def parse_nvidia(raw):
+    rows=[]
+    for fields in csv.reader(raw.splitlines()):
+        if len(rows)>=16:break
+        if len(fields)!=10:continue
+        name,driver,pci,total,used,util,temp,power,clock,memclock=[x.strip() for x in fields]
+        try:
+            name=label(name);driver=label(driver)
+            if not name or not driver:continue
+        except ValueError:continue
+        def num(v,maximum,integer=True):
+            try:
+                x=int(v) if integer else float(v)
+                return x if math.isfinite(x) and 0<=x<=maximum else None
+            except ValueError:return None
+        total=num(total,1048576);used=num(used,1048576)
+        if total is not None and used is not None and used>total:used=None
+        rows.append({"name":name,"driver":driver,"pci_bus_id":pci.lower() if PCI.fullmatch(pci) else None,
+                     "vram_total_mib":total,"vram_used_mib":used,"utilization_pct":num(util,100),
+                     "temperature_c":num(temp,150),"power_w":num(power,2000,False),
+                     "graphics_clock_mhz":num(clock,20000),"memory_clock_mhz":num(memclock,20000)})
+    return rows
+
 def nvidia():
     path=shutil.which("nvidia-smi",path=os.defpath)
     if not path:return []
+    fields="name,driver_version,pci.bus_id,memory.total,memory.used,utilization.gpu,temperature.gpu,power.draw,clocks.current.graphics,clocks.current.memory"
     try:
-        p=subprocess.run([path,"--query-gpu=name,driver_version,memory.total,memory.used,utilization.gpu,temperature.gpu",
-                          "--format=csv,noheader,nounits"],capture_output=True,text=True,timeout=2,
+        p=subprocess.run([path,"--query-gpu="+fields,"--format=csv,noheader,nounits"],capture_output=True,text=True,timeout=2,
                          env={"PATH":os.defpath,"LANG":"C.UTF-8"},check=True)
         o.require(len(p.stdout)<=8192,"GPU telemetry too large")
-        rows=[]
-        for line in p.stdout.splitlines()[:16]:
-            name,driver,total,used,util,temp=[x.strip() for x in line.split(",")]
-            vals=[int(x) for x in (total,used,util,temp)]
-            o.require(0<=vals[1]<=vals[0]<=1048576 and 0<=vals[2]<=100 and 0<=vals[3]<=150,"Invalid GPU values")
-            rows.append({"name":label(name),"driver":label(driver),"vram_total_mib":vals[0],"vram_used_mib":vals[1],
-                         "utilization_pct":vals[2],"temperature_c":vals[3]})
-        return rows
+        return parse_nvidia(p.stdout)
     except (ValueError,OSError,subprocess.SubprocessError):return []
 
 def run_process(args,project,work,name,mode,collect=False):
@@ -133,17 +153,27 @@ def run_process(args,project,work,name,mode,collect=False):
 
 def gpu_summary(mode,data,telemetry):
     adapter=data["adapter"].lower()
-    software=any(s in adapter for s in ("llvmpipe","softpipe","software","swiftshader"))
-    matched=[d for t in telemetry for d in t["devices"] if d["name"].lower() in adapter or adapter in d["name"].lower()] if adapter else []
+    software=any(s in adapter for s in ("llvmpipe","softpipe","software","swiftshader","lavapipe"))
+    normalized=adapter.split("/",1)[0].strip()
+    candidates=[[d for d in t["devices"] if d["name"].lower().strip()==normalized] for t in telemetry] if normalized else []
+    matched=[d for sample in candidates for d in sample]
+    pci={d.get("pci_bus_id") for d in matched}
+    ambiguous=any(len(sample)>1 for sample in candidates) or len(pci-{None})>1
+    unique=bool(matched) and not ambiguous and len(pci)==1 and None not in pci
+    identity="UNIQUE_PCI_CANDIDATE" if unique else "AMBIGUOUS" if ambiguous else "NAME_ONLY" if matched else "NONE"
     if mode=="headless":kind="NOT_RUN"
     elif software:kind="SOFTWARE"
-    elif mode=="software":kind="INCONCLUSIVE"
+    elif mode=="software" or ambiguous:kind="INCONCLUSIVE"
     elif matched and "nvidia" in data["vendor"].lower():kind="NVIDIA_OBSERVED"
     else:kind="INCONCLUSIVE"
+    def peak(key):
+        return max((x[key] for x in matched if x.get(key) is not None),default=None)
     return {"classification":kind,"samples":len(telemetry),"matched_device_samples":len(matched),
-            "peak_device_vram_mib":max((x["vram_used_mib"] for x in matched),default=None),
-            "peak_device_utilization_pct":max((x["utilization_pct"] for x in matched),default=None),
-            "scope":"Adapter and whole-device samples, not per-process VRAM or independent hardware certification"}
+            "identity_method":identity,"candidate_pci_bus_id":next(iter(pci)) if unique else None,
+            "peak_device_vram_mib":peak("vram_used_mib"),"peak_device_utilization_pct":peak("utilization_pct"),
+            "peak_device_temperature_c":peak("temperature_c"),"peak_device_power_w":peak("power_w"),
+            "peak_device_graphics_clock_mhz":peak("graphics_clock_mhz"),"peak_device_memory_clock_mhz":peak("memory_clock_mhz"),
+            "scope":"Adapter name and candidate PCI identity; whole-device activity, not process attribution"}
 
 def compare(a,b):
     keys=("fixture_sha256","godot_sha256","asset_sha256","mode","profile","samples","hardware")
@@ -242,6 +272,9 @@ class Bench:
         for e in row["evidence"]:o.require(g.file_evidence(work,e["path"],g.MAX_ASSET)==e,"Benchmark evidence changed")
         data=g.read(work/"samples.json",LIMIT)
         o.require(accept(data,row["mode"],row["profile"],row["samples"],row["asset_sha256"] is not None)==row["metrics"],"Metrics changed")
+        if "identity_method" in row["gpu"]:
+            telemetry=g.read(work/"telemetry.json",LIMIT)
+            o.require(gpu_summary(row["mode"],data,telemetry)==row["gpu"],"GPU observation changed")
         return row
 
 def main():

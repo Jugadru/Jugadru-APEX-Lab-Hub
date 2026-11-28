@@ -35,6 +35,17 @@ class BenchmarkTests(unittest.TestCase):
         t=[{"devices":[{"name":"NVIDIA GeForce GTX 1650","driver":"fixture","vram_used_mib":500,"utilization_pct":50}]}]
         self.assertEqual(b.gpu_summary("render",d,t)["classification"],"NVIDIA_OBSERVED")
         self.assertEqual(b.gpu_summary("render",{**d,"adapter":"other"},t)["classification"],"INCONCLUSIVE")
+    def test_partial_and_ambiguous_gpu_telemetry(self):
+        rows=b.parse_nvidia("NVIDIA GeForce GTX 1650, 550.1, 00000000:01:00.0, 4096, 512, 25, N/A, N/A, 1500, 4000")
+        self.assertEqual(len(rows),1)
+        self.assertIsNone(rows[0]["temperature_c"])
+        self.assertEqual(rows[0]["vram_used_mib"],512)
+        one=b.gpu_summary("render",fixture(),[{"devices":rows}])
+        self.assertEqual(one["identity_method"],"UNIQUE_PCI_CANDIDATE")
+        self.assertEqual(one["peak_device_utilization_pct"],25)
+        two=b.gpu_summary("render",fixture(),[{"devices":rows+[{**rows[0],"pci_bus_id":"00000000:02:00.0"}]}])
+        self.assertEqual(two["classification"],"INCONCLUSIVE")
+        self.assertEqual(two["identity_method"],"AMBIGUOUS")
     def test_compare_reject_mismatch(self):
         a={"state":"PASS","fixture_sha256":"a","godot_sha256":"b","asset_sha256":None,"mode":"render","profile":"eco",
            "samples":120,"hardware":{"adapter":"fixture"},"metrics":{"p95_ms":10}}
