@@ -86,10 +86,12 @@ class Bridge:
             else:db.execute("UPDATE codex_cases SET state=?,snapshot=? WHERE id=?",(v["state"],payload,v["id"]))
             seq=db.execute("SELECT COALESCE(MAX(seq),0)+1 FROM codex_events WHERE id=?",(v["id"],)).fetchone()[0]
             db.execute("INSERT INTO codex_events VALUES (?,?,?,?,?)",(v["id"],seq,action,now(),payload))
-    def prepare(self,development_id,checkout):
+    def prepare(self,development_id,checkout,expected_plan=None):
         with self.store.lock(development_id):
             row=self.dev.get(development_id)
             plan=snapshot(row,checkout,self.store.root)
+            if expected_plan is not None:
+                o.require(plan==expected_plan,"Delegated development plan changed")
             v={"id":uuid.uuid4().hex,"state":"PROPOSED","plan":plan,"plan_sha256":g.sha_json(plan),
                "releases":0,"execution_authorized":False,"merge_authorized":False}
             self._save(v,"prepare",True)

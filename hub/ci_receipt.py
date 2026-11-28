@@ -16,7 +16,7 @@ BASE_STEPS = ("Test contracts and controlled subprocesses",
 ADDITIONAL_STEPS = ("Verify real GitHub CI receipt (previous integrated revision)",
     "Run real bounded experiment queue", "Run real department gateway and GitHub receipt",
     "Run actual infrastructure health snapshot", "Build actual private offline dashboard",
-    "Run real bounded engineering mission", "Audit completed mission evidence", "Run real department intelligence handoff", "Run real engineering knowledge memory", "Run real approved MCP stdio exchange", "Run real local code candidate construction", "Run real advanced geometry adapter", "Run real isolated Godot benchmark", "Run real Engineering Racecraft integration", "Run real multi-role collaboration", "Run real mission control snapshot", "Run real supervised development cycle", "Audit real development cycle evidence", "Run operator-mediated ChatGPT bridge smoke", "Run operator-mediated Codex bridge smoke", "Run bounded local AI adapter smoke")
+    "Run real bounded engineering mission", "Audit completed mission evidence", "Run real department intelligence handoff", "Run real engineering knowledge memory", "Run real approved MCP stdio exchange", "Run real local code candidate construction", "Run real advanced geometry adapter", "Run real isolated Godot benchmark", "Run real Engineering Racecraft integration", "Run real multi-role collaboration", "Run real mission control snapshot", "Run real supervised development cycle", "Audit real development cycle evidence", "Run operator-mediated ChatGPT bridge smoke", "Run operator-mediated Codex bridge smoke", "Run bounded local AI adapter smoke", "Run supervised AI delegation smoke")
 # Historical exceptions only for exact integrated revisions used as regression anchors.
 # Unknown or newer revisions require every current step; never infer policy from API output.
 HISTORICAL = {
@@ -39,6 +39,7 @@ HISTORICAL = {
     "2c11ab1136ee315f45d3470a09e0cf8e7701addb": 18,
     "9503d064b39a612edc55fa9eb277a49003068b12": 19,
     "d379713651226960ec42aaae80335bdcab7ea924": 20,
+    "8b7166abfbe312bfd585a9a2ad136cb29e554964": 21,
 }
 STEPS = BASE_STEPS + ADDITIONAL_STEPS
 LIMIT = 2_000_000

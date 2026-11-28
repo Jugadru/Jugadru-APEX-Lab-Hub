@@ -45,3 +45,5 @@ No phase begins solely because a folder exists. Test each increment independentl
 - 3.1.2: [Codex Development Bridge](docs/CODEX_DEVELOPMENT_BRIDGE.md): manual scoped candidate intake; live model exchange and other repositories remain separate.
 
 - 3.1.3: [Local AI Integration](docs/LOCAL_AI_INTEGRATION.md): bounded local GGUF inference adapter; physical GPU/model validation remains separate.
+
+- 3.1.4: [AI Task Delegation](docs/AI_TASK_DELEGATION.md): supervised single-task selection and proposal handoff; response validation and multi-agent collaboration remain separate.
