@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.1.5 — AI Response Validation
+
+- Read-only review of recorded advisory and Codex proposal integrity, exact historical metadata claim comparison, contradiction and unsupported-test classification. Semantic review remains mandatory; no authority or execution granted.
+
 ## 3.1.4 — AI Task Delegation
 
 - Deterministic single-task routing by explicit goal, department and operator-declared readiness. Exact approved handoff creates only a new unapproved Advisory or Codex proposal. No automatic model invocation, transfer, execution or fallback.
