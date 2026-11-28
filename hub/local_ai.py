@@ -74,6 +74,8 @@ def arguments(executable,model,prompt,binding):
 def limits():
     resource.setrlimit(resource.RLIMIT_FSIZE,(MAX_LOG,MAX_LOG))
     resource.setrlimit(resource.RLIMIT_CORE,(0,0))
+    # Per-process CPU-time ceiling; wall deadline and process group cleanup remain separate.
+    resource.setrlimit(resource.RLIMIT_CPU,(240,241))
 
 def infer(executable,model,binding,context):
     check_binding(binding);check_context(context)

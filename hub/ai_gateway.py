@@ -9,7 +9,7 @@ import subprocess
 import sys
 import uuid
 
-from . import gateway as g, knowledge, orchestrator as o, departments, dashboard, ai_provider, chatgpt_bridge, local_ai
+from . import gateway as g, knowledge, orchestrator as o, departments, dashboard, ai_provider, chatgpt_bridge, local_ai, resource_control
 from .registry import Registry, encode, ident, now
 
 PROVIDERS=ai_provider.active_transports()
@@ -175,8 +175,8 @@ class Advisory:
                 "response":checked,"response_sha256":g.sha_json(checked)})
             self._save(db,row,"record_chatgpt");return row
     def run_local(self,sid,expected,executable,model):
-        # Claim before execution; one attempt even after failure or interruption.
-        with self.store.lock(sid):
+        # Serialize admission and execution within this registry, never across unrelated registries.
+        with self.store.lock(resource_control.LOCK_ID),self.store.lock(sid):
             with self.store.connect() as db:
                 db.execute("BEGIN IMMEDIATE");row=self._get(db,sid)
                 self.ready(row,expected,"local_ai")
@@ -185,7 +185,10 @@ class Advisory:
                 local_ai.check_binding(binding)
                 o.require(local_ai.bind(executable,model,binding["profile"])==binding,"Runtime/model digest mismatch")
                 o.require(datetime.now(timezone.utc)<datetime.fromisoformat(row["approval"]["expires"]),"Approval expired during binding")
-                row.update(state="LOCAL_RUNNING",releases=1,released_at=now(),delivery_confirmed=False)
+                admission=resource_control.admit(binding,resource_control.probe(),resource_control.usage(db))
+                o.require(admission["status"]=="PASS","Local resource admission blocked")
+                o.require(datetime.now(timezone.utc)<datetime.fromisoformat(row["approval"]["expires"]),"Approval expired during admission")
+                row.update(state="LOCAL_RUNNING",releases=1,released_at=now(),delivery_confirmed=False,resource_admission=admission)
                 self._save(db,row,"local_claim")
             try:
                 text,metrics=local_ai.infer(executable,model,binding,row["plan"]["context"])
