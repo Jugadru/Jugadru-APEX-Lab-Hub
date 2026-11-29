@@ -64,6 +64,25 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(b.parse_pmon(raw.replace("12:00:01","12:00:00"),0,76223),[])
         self.assertEqual(b.parse_pmon(raw.replace("76223 G 49","76223 C 49"),0,76223),[])
         self.assertEqual(b.parse_pmon(raw+"12:00:01 0 76223 G 1 2 - - - - 36 0 duplicate\n",0,76223),[])
+    def test_pmon_compact_timestamp_header(self):
+        # Synthetic rows matching the driver header grammar, not hardware evidence.
+        raw=("#Time gpu pid type sm mem enc dec jpg ofa fb ccpm command\n"
+             "#HH:MM:SS Idx # C/G % % % % % % MB MB name\n"
+             " 12:00:00 0 12345 G - - - - - - 12 0 fixture\n"
+             "#Time gpu pid type sm mem enc dec jpg ofa fb ccpm command\n"
+             "#HH:MM:SS Idx # C/G % % % % % % MB MB name\n"
+             " 12:00:01 0 12345 G 23 7 - - - - 24 0 fixture\n"
+             " 12:00:01 0 12346 G 99 99 - - - - 100 0 unrelated\n")
+        expected=[{"time":"12:00:01","type":"G","sm_pct":23,"memory_activity_pct":7,"framebuffer_mb":24}]
+        for header in ("#Time","# Time","  #TIME"):
+            self.assertEqual(b.parse_pmon(raw.replace("#Time",header),0,12345),expected)
+        self.assertEqual(b.parse_pmon(raw,1,12345),[])
+        self.assertEqual(b.parse_pmon(raw,0,99999),[])
+        self.assertEqual(b.parse_pmon(raw.replace("23 7","101 7"),0,12345),[])
+        self.assertEqual(b.parse_pmon(raw.replace("#Time","#Unknown"),0,12345),[])
+        self.assertEqual(b.parse_pmon(raw.replace("12:00:01","12:00:00"),0,12345),[])
+        missing=b.parse_pmon(raw.replace("23 7","- -"),0,12345)
+        self.assertEqual(missing,[{**expected[0],"sm_pct":None,"memory_activity_pct":None}])
     def test_pmon_summary_requires_unique_pci_and_positive_sm(self):
         gpu={"identity_method":"UNIQUE_PCI_CANDIDATE","classification":"NVIDIA_OBSERVED","candidate_pci_bus_id":"00000000:01:00.0"}
         capture={"identity":{"pid":76223,"start_ticks":123},"device":{"index":0,"pci_bus_id":gpu["candidate_pci_bus_id"]},

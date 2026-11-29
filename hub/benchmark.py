@@ -156,13 +156,16 @@ def parse_pmon(raw,index,pid):
     if not isinstance(raw,str) or len(raw)>65536:return []
     header=None;cycles={};sequence=[]
     for line in raw.splitlines():
-        fields=line.split()
-        if not fields:continue
-        if fields[0]=="#":
-            names=[x.lower() for x in fields[1:]]
+        line=line.lstrip()
+        if not line:continue
+        if line.startswith("#"):
+            # NVIDIA drivers may attach the timestamp label directly to '#'.
+            names=line[1:].split()
+            names=[x.lower() for x in names]
             if len(names)>=7 and names[:4]==["time","gpu","pid","type"] and names[-1]=="command" and len(set(names))==len(names) and {"sm","mem","fb"}<=set(names):
                 header=names
             continue
+        fields=line.split()
         if header is None or len(fields)<len(header):continue
         row=dict(zip(header,fields))
         stamp=row["time"]
