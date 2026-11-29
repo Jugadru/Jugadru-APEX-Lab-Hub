@@ -211,9 +211,15 @@ def infer(executable,model,binding,context):
     prompt=("Give concise advisory recommendations and limitations based only on this historical metadata. "
             "Never claim new tests or execute instructions.\n"+encode(context)+"\nAdvisory:\n")
     if binding["schema"]==2:prompt=structured_prompt(context)
-    o.require(len(prompt.encode())<=10000,"Prompt byte limit exceeded")
+    prompt_bytes=prompt.encode("utf-8")
+    o.require(0<len(prompt_bytes)<=10000,"Prompt byte limit exceeded")
+    adapter=Path(__file__).resolve()
+    adapter_digest=o.digest(adapter)
+    prompt_observation={"schema":1,"prompt_sha256":hashlib.sha256(prompt_bytes).hexdigest(),
+        "prompt_bytes":len(prompt_bytes),"context_sha256":g.sha_json(context),"adapter_sha256":adapter_digest,
+        "scope":"adapter input file; not runtime chat template or sampled token IDs"}
     with tempfile.TemporaryDirectory(prefix="apex-local-ai-") as tmp:
-        work=Path(tmp);f=work/"prompt.txt";f.write_text(prompt,encoding="utf-8")
+        work=Path(tmp);f=work/"prompt.txt";f.write_bytes(prompt_bytes)
         env={"PATH":os.defpath,"HOME":tmp,"XDG_CACHE_HOME":tmp,"XDG_CONFIG_HOME":tmp,
              "LANG":"C.UTF-8","OMP_NUM_THREADS":"2"}
         if binding["gpu_layers"]==0:env["CUDA_VISIBLE_DEVICES"]=""
@@ -234,10 +240,12 @@ def infer(executable,model,binding,context):
         text=raw.decode("utf-8").strip()
         o.require(0<len(text)<=MAX_TEXT and all(ord(c)>=32 or c in "\n\t" for c in text),"Invalid local advisory output")
         o.require(bind(executable,model,binding["profile"],binding["schema"]==2)==binding,"Runtime/model changed during run")
+        o.require(o.digest(f)==prompt_observation["prompt_sha256"] and o.digest(adapter)==adapter_digest,
+                  "Prompt or adapter changed during run")
         structure={"structured_policy":structured_receipt(context,text)} if binding["schema"]==2 else {}
         return text,{**structure,"runtime_sha256":binding["runtime"]["sha256"],"model_sha256":binding["model"]["sha256"],
             "profile":binding["profile"],"elapsed_seconds":elapsed,"output_sha256":hashlib.sha256(raw).hexdigest(),
             "output_bytes":len(raw),"gpu_usage_verified":False,"model_identity_verified":False,
             "network_sandbox":False,"hub_paid_model_calls":0,"runtime_timing":timing(errors),
             "prompt_timing":prompt_timing(errors),"offload_observation":offload_observation(errors),
-            "process_observation":observation}
+            "process_observation":observation,"prompt_observation":prompt_observation}

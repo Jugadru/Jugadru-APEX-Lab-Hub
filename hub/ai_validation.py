@@ -45,6 +45,17 @@ def advisory(v):
         o.require(r["status"]=="PASS" and r["runtime_sha256"]==binding["runtime"]["sha256"] and
                   r["model_sha256"]==binding["model"]["sha256"] and r["profile"]==binding["profile"]
                   and a["model_identity_verified"] is False,"Local runtime binding mismatch")
+        # Optional additive provenance; never reconstruct an old prompt with new code.
+        if "prompt_observation" in r:
+            observed=r["prompt_observation"]
+            o.require(isinstance(observed,dict) and set(observed)=={"schema","prompt_sha256","prompt_bytes",
+                      "context_sha256","adapter_sha256","scope"} and type(observed["schema"]) is int
+                      and observed["schema"]==1 and type(observed["prompt_bytes"]) is int
+                      and 0<observed["prompt_bytes"]<=10000 and observed["context_sha256"]==g.sha_json(ctx)
+                      and all(type(observed[k]) is str and local_ai.HEX.fullmatch(observed[k]) for k in
+                              ("prompt_sha256","adapter_sha256","context_sha256"))
+                      and observed["scope"]=="adapter input file; not runtime chat template or sampled token IDs",
+                      "Local prompt observation mismatch")
         if binding["schema"]==2:
             o.require(r.get("structured_policy")==local_ai.structured_receipt(ctx,a["text"]),
                       "Structured advisory receipt mismatch")

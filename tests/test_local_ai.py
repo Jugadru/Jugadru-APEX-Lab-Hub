@@ -82,10 +82,27 @@ class LocalAITests(unittest.TestCase):
         self.h.approve(p["id"],p["plan_sha256"])
         r=self.h.run_local(p["id"],p["plan_sha256"],self.exe,self.model)
         self.assertEqual(r["state"],"RECORDED")
+        import hashlib
+        from hub import gateway as g
+        prompt=l.structured_prompt(p["plan"]["context"]).encode("utf-8")
+        observed=r["local_run"]["prompt_observation"]
+        self.assertEqual(observed["prompt_sha256"],hashlib.sha256(prompt).hexdigest())
+        self.assertEqual(observed["prompt_bytes"],len(prompt))
+        self.assertEqual(observed["context_sha256"],g.sha_json(p["plan"]["context"]))
+        self.assertEqual(observed["adapter_sha256"],hashlib.sha256(Path(l.__file__).read_bytes()).hexdigest())
         receipt=r["local_run"]["structured_policy"]
         self.assertEqual(receipt["structural_validation"],"PASS")
         self.assertEqual(receipt["semantic_validation"],"REVIEW_REQUIRED")
         self.assertFalse(receipt["promotion_authorized"])
+        self.assertEqual(v.review(self.h.store.root,"advisory",p["id"])["integrity"],"PASS")
+        with self.h.store.connect() as db:
+            row=self.h._get(db,p["id"]);row["local_run"]["prompt_observation"]["context_sha256"]="0"*64
+            self.h._save(db,row,"fixture")
+        with self.assertRaises(ValueError):v.review(self.h.store.root,"advisory",p["id"])
+        with self.h.store.connect() as db:
+            row=self.h._get(db,p["id"]);del row["local_run"]["prompt_observation"]
+            self.h._save(db,row,"fixture")
+        # Historical receipts without the additive observation remain readable.
         self.assertEqual(v.review(self.h.store.root,"advisory",p["id"])["integrity"],"PASS")
         with self.h.store.connect() as db:
             row=self.h._get(db,p["id"]);row["local_run"]["structured_policy"]["controller"]["action"]="DEPLOY"

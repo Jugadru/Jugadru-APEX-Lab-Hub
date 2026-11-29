@@ -15,6 +15,8 @@
 
 - Add standalone read-only cgroup membership, scheduler and visible ancestor counter diagnostics; enforcement remains NOT_VERIFIED.
 
+- Bind new local inference observations to actual input prompt bytes, context and adapter file digests without changing historical receipts.
+
 ## 3.2.5 — Hardware benchmark suite (3.2.0–3.2.5)
 
 - 3.2.0: Linux hardware baseline, CPU affinity/RAM/cgroup/NVIDIA observation.
