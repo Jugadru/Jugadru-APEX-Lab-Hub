@@ -19,6 +19,8 @@
 
 - Optionally reverify advisory context against original private memory and source projections; preserve independent semantic review and historical receipts.
 
+- Represent reviewed undelegated department plans as explicit NOT_RUN planning metadata, distinct from completed domain evidence; retain prior records and controller semantics.
+
 ## 3.2.5 — Hardware benchmark suite (3.2.0–3.2.5)
 
 - 3.2.0: Linux hardware baseline, CPU affinity/RAM/cgroup/NVIDIA observation.

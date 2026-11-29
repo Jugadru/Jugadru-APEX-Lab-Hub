@@ -33,10 +33,14 @@ def summarize(row,department):
     ident(e["source_id"]);knowledge.sha(row["digest"])
     o.require(c["outcome"] in knowledge.OUTCOMES,"Invalid outcome")
     rev=knowledge.revisions(c["revisions"])
+    if e["kind"]=="department_plan":
+        o.require(c["outcome"]=="NOT_RUN" and c["execution_evidence"]=="NOT_RUN"
+                  and c["verification_scope"]==knowledge.PLAN_SCOPE,"Invalid planning evidence")
     # Only fixed fields: no objective, note, metric text, local path, code, raw logs or credentials.
     return {"memory_id":ident(row["id"]),"memory_sha256":row["digest"],"source_id":e["source_id"],
             "kind":e["kind"],"outcome":c["outcome"],"revisions":rev,
-            "scope":"historical evidence metadata; no new scientific or production approval"}
+            "scope":knowledge.PLAN_SCOPE if e["kind"]=="department_plan" else
+                    "historical evidence metadata; no new scientific or production approval"}
 
 class ReadOnlyMemory:
     def __init__(self,source):
