@@ -106,3 +106,28 @@ class LocalAITests(unittest.TestCase):
                 with self.assertRaises(ValueError):l.structured_receipt(c,json.dumps(invalid))
             with self.assertRaises(ValueError):l.structured_receipt(c,"{\"outcome\":\"PASS\","+json.dumps(valid)[1:])
         with self.assertRaises(ValueError):l.controller({**ctx,"evidence":ctx["evidence"]*2})
+
+    def test_structured_prompt_targets_revision(self):
+        import json
+        ctx=self.propose()["plan"]["context"]
+        for outcome,action in l.DECISIONS.items():
+            with self.subTest(outcome=outcome):
+                c={**ctx,"evidence":[{**ctx["evidence"][0],"outcome":outcome}]}
+                prompt=l.structured_prompt(c)
+                self.assertIn("Tests apply to the recorded source revision",prompt)
+                self.assertIn("not to the historical evidence itself",prompt)
+                self.assertIn("Do not infer a new build, test result, compatibility, rollback capability",prompt)
+                self.assertIn("Explanation scope: "+l.EXPLANATION_SCOPE[outcome],prompt)
+                evidence,controller=prompt.split("Evidence metadata: ",1)[1].split("\nTrusted controller: ",1)
+                self.assertEqual(json.loads(evidence),c)
+                self.assertEqual(json.loads(controller),l.controller(c))
+                self.assertEqual(l.controller(c)["action"],action)
+                self.assertFalse(l.controller(c)["execution_authorized"])
+                # The previously observed bad explanation is structurally valid,
+                # not semantically certified. Never reinterpret historical receipts.
+                raw=json.dumps({"outcome":outcome,"action":action,
+                    "production_verified":False,"deployment_authorized":False,
+                    "explanation":"The controller action is to run tests on the historical evidence."})
+                receipt=l.structured_receipt(c,raw)
+                self.assertEqual(receipt["semantic_validation"],"REVIEW_REQUIRED")
+                self.assertFalse(receipt["promotion_authorized"])
