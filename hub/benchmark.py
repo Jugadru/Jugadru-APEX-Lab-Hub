@@ -126,6 +126,119 @@ def native_command(args,address_space_mib=None):
     n=address_space_mib*1024**2
     return [str(tool),"--as="+str(n)+":"+str(n),"--core=0:0","--",*args]
 
+def runtime_child(parent,binary):
+    # GNU time directly spawns the trusted runtime; never match by truncated name.
+    try:
+        children=Path("/proc")/str(parent)/"task"/str(parent)/"children"
+        ids=children.read_text().split()
+        if len(ids)!=1 or not ids[0].isdigit():return None
+        pid=int(ids[0]);proc=Path("/proc")/str(pid)
+        if (proc/"exe").resolve(strict=True)!=Path(binary).resolve(strict=True):return None
+        fields=(proc/"stat").read_text().rsplit(")",1)[1].split()
+        if len(fields)<20 or int(fields[1])!=parent or fields[0]=="Z":return None
+        return {"pid":pid,"start_ticks":int(fields[19])}
+    except (OSError,ValueError,IndexError):return None
+
+def single_gpu_index(tool):
+    # Deliberately conservative: only an unambiguous single NVIDIA board.
+    p=subprocess.run([tool,"--query-gpu=index,pci.bus_id","--format=csv,noheader,nounits"],
+        stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=2,
+        env={"PATH":os.defpath,"LANG":"C"},check=True)
+    if len(p.stdout)>4096:return None
+    rows=list(csv.reader(p.stdout.splitlines()))
+    if len(rows)!=1 or len(rows[0])!=2:return None
+    index,pci=[x.strip() for x in rows[0]]
+    if not index.isdigit() or not 0<=int(index)<16 or not PCI.fullmatch(pci):return None
+    return {"index":int(index),"pci_bus_id":pci.lower()}
+
+def parse_pmon(raw,index,pid):
+    """Return only exact PID/device rows from the second timed monitoring cycle."""
+    if not isinstance(raw,str) or len(raw)>65536:return []
+    header=None;cycles={};sequence=[]
+    for line in raw.splitlines():
+        fields=line.split()
+        if not fields:continue
+        if fields[0]=="#":
+            names=[x.lower() for x in fields[1:]]
+            if len(names)>=7 and names[:4]==["time","gpu","pid","type"] and names[-1]=="command" and len(set(names))==len(names) and {"sm","mem","fb"}<=set(names):
+                header=names
+            continue
+        if header is None or len(fields)<len(header):continue
+        row=dict(zip(header,fields))
+        stamp=row["time"]
+        if not re.fullmatch(r"[0-9]{2}:[0-9]{2}:[0-9]{2}",stamp):continue
+        h,m,s=map(int,stamp.split(":"))
+        if h>23 or m>59 or s>59:continue
+        sec=h*3600+m*60+s
+        if not sequence or sequence[-1]!=sec:sequence.append(sec)
+        cycles.setdefault(sec,[])
+        if row["gpu"]!=str(index) or row["pid"]!=str(pid):continue
+        def value(key,limit):
+            v=row[key]
+            if v=="-":return None
+            if not v.isdigit() or not 0<=int(v)<=limit:raise ValueError("Invalid pmon metric")
+            return int(v)
+        if row["type"] not in ("G","C+G","C/G"):continue
+        try:
+            sample={"time":stamp,"type":row["type"],"sm_pct":value("sm",100),
+                    "memory_activity_pct":value("mem",100),"framebuffer_mb":value("fb",1048576)}
+        except ValueError:continue
+        cycles[sec].append(sample)
+    if len(sequence)!=2 or not 1<=(sequence[1]-sequence[0])%86400<=3:return []
+    # Initial cycle can describe work before the monitor started.
+    result=cycles[sequence[1]]
+    return result if len(result)==1 else []
+
+def pmon_observe(parent,binary):
+    tool=shutil.which("nvidia-smi",path=os.defpath)
+    if not tool:return None
+    try:
+        before=runtime_child(parent,binary)
+        if before is None:return None
+        device=single_gpu_index(tool)
+        if device is None or runtime_child(parent,binary)!=before:return None
+        started=time.monotonic()
+        result=subprocess.run([tool,"pmon","-i",str(device["index"]),"-s","um","-d","1","-c","2","-o","T"],
+            stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=4,
+            env={"PATH":os.defpath,"LANG":"C","TZ":"UTC"},check=True)
+        elapsed=time.monotonic()-started
+        if not 0<elapsed<=4 or runtime_child(parent,binary)!=before:return None
+        if single_gpu_index(tool)!=device or runtime_child(parent,binary)!=before:return None
+        rows=parse_pmon(result.stdout,device["index"],before["pid"])
+        if not rows:return None
+        # Preserve only this benchmark's measurements; no unrelated process names/PIDs.
+        return {"identity":before,"device":device,"interval_seconds":elapsed,"samples":rows,
+                "binding":"GNU time direct child executable and start ticks before/after; unique NVIDIA index/PCI before/after"}
+    except (OSError,ValueError,subprocess.SubprocessError):return None
+
+def process_gpu_summary(mode,telemetry,gpu):
+    if mode!="render":return {"status":"NOT_RUN"}
+    captures=[x["pmon"] for x in telemetry if x.get("pmon") is not None]
+    expected_pci=gpu.get("candidate_pci_bus_id")
+    identities={(x["identity"]["pid"],x["identity"]["start_ticks"]) for x in captures}
+    devices={(x["device"]["index"],x["device"]["pci_bus_id"]) for x in captures}
+    valid=(gpu.get("identity_method")=="UNIQUE_PCI_CANDIDATE" and gpu.get("classification")=="NVIDIA_OBSERVED"
+        and bool(expected_pci) and len(identities)==1 and len(devices)==1 and next(iter(devices))[1]==expected_pci)
+    rows=[];seen=set()
+    if valid:
+        for capture in captures:
+            o.require(0<capture["interval_seconds"]<=4 and len(capture["samples"])==1
+                      and capture["binding"]=="GNU time direct child executable and start ticks before/after; unique NVIDIA index/PCI before/after",
+                      "Invalid process sample binding")
+            x=capture["samples"][0]
+            o.require(x["type"] in ("G","C+G","C/G") and re.fullmatch(r"[0-9]{2}:[0-9]{2}:[0-9]{2}",x["time"]) is not None
+                      and all(x[k] is None or type(x[k]) is int and 0<=x[k]<=n
+                              for k,n in (("sm_pct",100),("memory_activity_pct",100),("framebuffer_mb",1048576)),
+                      "Invalid process sample")
+            if x["time"] not in seen:seen.add(x["time"]);rows.append(x)
+    def peak(key):return max((x[key] for x in rows if x[key] is not None),default=None)
+    positive=sum(x["sm_pct"] is not None and x["sm_pct"]>0 for x in rows)
+    return {"status":"PASS" if positive else "INCONCLUSIVE","samples":len(rows),"positive_sm_samples":positive,
+            "runtime_pid":next(iter(identities))[0] if valid else None,"pci_bus_id":expected_pci if valid else None,
+            "peak_sm_pct":peak("sm_pct"),"peak_memory_activity_pct":peak("memory_activity_pct"),
+            "peak_framebuffer_mb":peak("framebuffer_mb"),
+            "scope":"NVIDIA pmon process activity in sampled intervals; not exclusive GPU time, sustained throughput or aggregate VRAM isolation"}
+
 def run_process(args,project,work,name,mode,collect=False,address_space_mib=None):
     home=work/"home";home.mkdir(mode=0o700,exist_ok=True)
     env={"PATH":os.defpath,"LANG":"C.UTF-8","HOME":str(home),"XDG_CONFIG_HOME":str(home/"config"),
@@ -149,8 +262,11 @@ def run_process(args,project,work,name,mode,collect=False,address_space_mib=None
                 o.require(now_s-begin<DEADLINE and log.stat().st_size<=LIMIT,"Process deadline or log limit")
                 if collect and mode=="render" and now_s>=next_sample:
                     devices=nvidia()
-                    if devices:telemetry.append({"elapsed_s":round(now_s-begin,3),"devices":devices})
-                    next_sample=now_s+1
+                    process_observation=pmon_observe(p.pid,args[0])
+                    if devices or process_observation is not None:
+                        telemetry.append({"elapsed_s":round(now_s-begin,3),"devices":devices,
+                                          "pmon":process_observation})
+                    next_sample=time.monotonic()+1
                 time.sleep(.05)
         finally:
             try:os.killpg(p.pid,signal.SIGKILL)
@@ -196,6 +312,7 @@ def compare(a,b):
     o.require(a["state"]==b["state"]=="PASS" and all(a[k]==b[k] for k in keys),"Non-comparable benchmark configurations")
     o.require(a.get("cpu",{}).get("address_space_limit_mib")==b.get("cpu",{}).get("address_space_limit_mib"),
               "Non-comparable address space limit")
+    o.require(("process_gpu" in a)==("process_gpu" in b),"Non-comparable telemetry policy")
     o.require(a["mode"]!="headless","Headless loop not a rendered FPS regression")
     old=a["metrics"]["p95_ms"];new=b["metrics"]["p95_ms"]
     o.require(old>0 and new>0,"Invalid frame metric")
@@ -267,6 +384,7 @@ class Bench:
                 data=json.loads(markers[0],object_pairs_hook=o.unique_object)
                 metrics=accept(data,mode,profile,count,asset is not None)
                 gpu=gpu_summary(mode,data,telemetry)
+                process_gpu=process_gpu_summary(mode,telemetry,gpu)
                 if mode=="software":o.require(gpu["classification"]=="SOFTWARE","Software renderer not confirmed")
                 o.require(o.digest(binary)==expected and o.digest(FIXTURE)==row["fixture_sha256"] and
                           o.digest(project/"benchmark.gd")==row["fixture_sha256"],"Runtime or fixture changed")
@@ -281,6 +399,7 @@ class Bench:
                        "project/project.godot","project/benchmark.gd"]
                 if asset is not None:names.extend(["import.log","import.metrics","project/asset.glb"])
                 row.update(state="PASS",metrics=metrics,cpu=cpu,gpu=gpu,hardware=hardware,draw_calls_peak=data["draw_calls_peak"],
+                           **({"process_gpu":process_gpu} if mode=="render" else {}),
                            evidence=[g.file_evidence(work,n,g.MAX_ASSET) for n in names],
                            scope="24 isolated graphical instances; not full game or race")
             except (OSError,ValueError,KeyError,TypeError,AttributeError,subprocess.SubprocessError) as exc:
@@ -295,6 +414,8 @@ class Bench:
         if "identity_method" in row["gpu"]:
             telemetry=g.read(work/"telemetry.json",LIMIT)
             o.require(gpu_summary(row["mode"],data,telemetry)==row["gpu"],"GPU observation changed")
+            if "process_gpu" in row:
+                o.require(process_gpu_summary(row["mode"],telemetry,row["gpu"])==row["process_gpu"],"Process GPU observation changed")
             o.require(all(row["hardware"][k]==data[k] for k in ("adapter","vendor","renderer","display","viewport"))
                       and row["draw_calls_peak"]==data["draw_calls_peak"],"Benchmark renderer identity changed")
             o.require(o.digest(work/"project/benchmark.gd")==row["fixture_sha256"],"Fixture binding changed")

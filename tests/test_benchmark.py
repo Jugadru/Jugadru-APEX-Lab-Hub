@@ -51,6 +51,38 @@ class BenchmarkTests(unittest.TestCase):
         two=b.gpu_summary("render",fixture(),[{"devices":rows+[{**rows[0],"pci_bus_id":"00000000:02:00.0"}]}])
         self.assertEqual(two["classification"],"INCONCLUSIVE")
         self.assertEqual(two["identity_method"],"AMBIGUOUS")
+    def test_pmon_second_cycle_exact_pid(self):
+        raw=("# time gpu pid type sm mem enc dec jpg ofa fb ccpm command\n"
+             "# HH:MM:SS Idx # C/G % % % % % % MB MB name\n"
+             "12:00:00 0 76223 G - - - - - - 36 0 Godot_v4.7.2-st\n"
+             "12:00:01 0 76223 G 49 19 - - - - 36 0 Godot_v4.7.2-st\n"
+             "12:00:01 0 76224 G 99 99 - - - - 999 0 unrelated\n")
+        samples=b.parse_pmon(raw,0,76223)
+        self.assertEqual(samples,[{"time":"12:00:01","type":"G","sm_pct":49,"memory_activity_pct":19,"framebuffer_mb":36}])
+        self.assertEqual(b.parse_pmon(raw,1,76223),[])
+        self.assertEqual(b.parse_pmon(raw.replace("49 19","101 19"),0,76223),[])
+        self.assertEqual(b.parse_pmon(raw.replace("12:00:01","12:00:00"),0,76223),[])
+        self.assertEqual(b.parse_pmon(raw.replace("76223 G 49","76223 C 49"),0,76223),[])
+        self.assertEqual(b.parse_pmon(raw+"12:00:01 0 76223 G 1 2 - - - - 36 0 duplicate\n",0,76223),[])
+    def test_pmon_summary_requires_unique_pci_and_positive_sm(self):
+        gpu={"identity_method":"UNIQUE_PCI_CANDIDATE","classification":"NVIDIA_OBSERVED","candidate_pci_bus_id":"00000000:01:00.0"}
+        capture={"identity":{"pid":76223,"start_ticks":123},"device":{"index":0,"pci_bus_id":gpu["candidate_pci_bus_id"]},
+                 "interval_seconds":2.0,"binding":"GNU time direct child executable and start ticks before/after; unique NVIDIA index/PCI before/after",
+                 "samples":[{"time":"12:00:01","type":"G","sm_pct":49,"memory_activity_pct":19,"framebuffer_mb":36}]}
+        t=[{"pmon":capture}]
+        self.assertEqual(b.process_gpu_summary("render",t,gpu)["status"],"PASS")
+        self.assertEqual(b.process_gpu_summary("render",t+t,gpu)["samples"],1)
+        self.assertEqual(b.process_gpu_summary("render",t,{**gpu,"candidate_pci_bus_id":"00000000:02:00.0"})["status"],"INCONCLUSIVE")
+        self.assertEqual(b.process_gpu_summary("software",t,gpu)["status"],"NOT_RUN")
+        zero={**capture,"samples":[{**capture["samples"][0],"sm_pct":0}]}
+        self.assertEqual(b.process_gpu_summary("render",[{"pmon":zero}],gpu)["status"],"INCONCLUSIVE")
+        mixed={**capture,"identity":{"pid":76224,"start_ticks":124}}
+        self.assertEqual(b.process_gpu_summary("render",t+[{"pmon":mixed}],gpu)["status"],"INCONCLUSIVE")
+    def test_pmon_unavailable_is_not_positive(self):
+        from unittest.mock import patch
+        with patch.object(b.shutil,"which",return_value=None):
+            self.assertIsNone(b.pmon_observe(123,"/unused"))
+        self.assertEqual(b.process_gpu_summary("render",[],{})["status"],"INCONCLUSIVE")
     def test_compare_reject_mismatch(self):
         a={"state":"PASS","fixture_sha256":"a","godot_sha256":"b","asset_sha256":None,"mode":"render","profile":"eco",
            "samples":120,"hardware":{"adapter":"fixture"},"metrics":{"p95_ms":10}}

@@ -338,14 +338,21 @@ def godot_result(row,physical=False):
         observed=(gpu["classification"]=="NVIDIA_OBSERVED" and gpu["matched_device_samples"]>0
                   and gpu.get("identity_method")=="UNIQUE_PCI_CANDIDATE"
                   and gpu["peak_device_utilization_pct"] is not None and gpu["peak_device_utilization_pct"]>0)
-        # Whole-device activity cannot attribute GPU execution to this process.
-        return {"status":"INCONCLUSIVE","observation_status":"PASS" if observed else "INCONCLUSIVE",
-                "process_gpu_attribution":"NOT_RUN","benchmark_id":row["id"],"benchmark_sha256":g.sha_json(row),
+        # Legacy reports retain their original projection. Whole-device activity alone is insufficient.
+        attribution=row.get("process_gpu")
+        attributed=(observed and attribution is not None and attribution["status"]=="PASS"
+                    and attribution["positive_sm_samples"]>0
+                    and attribution["pci_bus_id"]==gpu.get("candidate_pci_bus_id"))
+        return {"status":"PASS" if attributed else "INCONCLUSIVE","observation_status":"PASS" if observed else "INCONCLUSIVE",
+                "process_gpu_attribution":("PASS" if attributed else "INCONCLUSIVE") if attribution is not None else "NOT_RUN",
+                **({"process_gpu":attribution} if attribution is not None else {}),
+                "benchmark_id":row["id"],"benchmark_sha256":g.sha_json(row),
                 "gpu":gpu,"adapter":adapter,"reference_gtx1650":observed and "gtx 1650" in adapter.lower(),
                 "metrics":row["metrics"],"process":row["cpu"],
                 "runtime_sha256":row.get("godot_sha256"),"fixture_sha256":row.get("fixture_sha256"),
                 "asset_sha256":row.get("asset_sha256"),"geometry_id":row.get("geometry_id"),
-                "scope":"rendered workload and matched whole-device NVIDIA telemetry; not proof of user's physical machine or per-process GPU time"}
+                "scope":("rendered workload, whole-device and PID-bound pmon observation; not exclusive GPU time or independent hardware attestation"
+                         if attribution is not None else "rendered workload and matched whole-device NVIDIA telemetry; not proof of user's physical machine or per-process GPU time")}
     return {"status":"PASS","benchmark_id":row["id"],"benchmark_sha256":g.sha_json(row),"mode":row["mode"],
             "metrics":row["metrics"],"process":row["cpu"],"gpu":row["gpu"],"hardware":row["hardware"],
             "runtime_sha256":row["godot_sha256"],"fixture_sha256":row["fixture_sha256"],

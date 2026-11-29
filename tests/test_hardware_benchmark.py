@@ -97,6 +97,11 @@ class HardwareTests(unittest.TestCase):
         self.assertTrue(observed["reference_gtx1650"])
         self.assertEqual(observed["observation_status"],"PASS")
         self.assertEqual(observed["status"],"INCONCLUSIVE")
+        row["gpu"]["candidate_pci_bus_id"]="00000000:01:00.0"
+        row["process_gpu"]={"status":"PASS","positive_sm_samples":1,"pci_bus_id":"00000000:01:00.0"}
+        self.assertEqual(h.godot_result(row,True)["status"],"PASS")
+        row["process_gpu"]["pci_bus_id"]="00000000:02:00.0"
+        self.assertEqual(h.godot_result(row,True)["status"],"INCONCLUSIVE")
         row["gpu"]["peak_device_utilization_pct"]=0
         self.assertEqual(h.godot_result(row,True)["status"],"INCONCLUSIVE")
     def test_asset_binding_requires_explicit_trust(self):
