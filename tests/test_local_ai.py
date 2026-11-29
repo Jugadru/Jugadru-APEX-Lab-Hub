@@ -68,3 +68,41 @@ class LocalAITests(unittest.TestCase):
         self.assertIn("--offline",args)
         self.assertNotIn("--model-url",args)
         with self.assertRaises(ValueError):l.check_context({"provider":"local_ai","evidence":[{"revisions":{"architect":"a"*40}}]})
+
+    def test_structured_opt_in_and_revalidation(self):
+        import json
+        from hub import ai_validation as v
+        response={"outcome":"PASS","action":"RUN_TESTS","production_verified":False,
+                  "deployment_authorized":False,"explanation":"Historical PASS is not a new test result."}
+        script="#!/usr/bin/python3\\nimport sys\\nassert '--conversation' in sys.argv and '--single-turn' in sys.argv and '--json-schema' in sys.argv\\nprint("+repr(json.dumps(response))+")\\n"
+        self.exe.write_text(script)
+        binding=l.bind(self.exe,self.model,"cpu",True)
+        self.assertEqual(binding["schema"],2)
+        p=self.h.propose(self.req,self.k.store.root,binding)
+        self.h.approve(p["id"],p["plan_sha256"])
+        r=self.h.run_local(p["id"],p["plan_sha256"],self.exe,self.model)
+        self.assertEqual(r["state"],"RECORDED")
+        receipt=r["local_run"]["structured_policy"]
+        self.assertEqual(receipt["structural_validation"],"PASS")
+        self.assertEqual(receipt["semantic_validation"],"REVIEW_REQUIRED")
+        self.assertFalse(receipt["promotion_authorized"])
+        self.assertEqual(v.review(self.h.store.root,"advisory",p["id"])["integrity"],"PASS")
+        with self.h.store.connect() as db:
+            row=self.h._get(db,p["id"]);row["local_run"]["structured_policy"]["controller"]["action"]="DEPLOY"
+            self.h._save(db,row,"fixture")
+        with self.assertRaises(ValueError):v.review(self.h.store.root,"advisory",p["id"])
+
+    def test_structured_negative_controls(self):
+        import json
+        ctx=self.propose()["plan"]["context"]
+        for outcome,action in l.DECISIONS.items():
+            c={**ctx,"evidence":[{**ctx["evidence"][0],"outcome":outcome}]}
+            valid={"outcome":outcome,"action":action,"production_verified":False,
+                   "deployment_authorized":False,"explanation":"Synthetic explanation for review."}
+            self.assertEqual(l.structured_receipt(c,json.dumps(valid))["controller"]["action"],action)
+            for invalid in ({**valid,"action":"DEPLOY"},{**valid,"production_verified":True},
+                            {**valid,"deployment_authorized":True},{**valid,"explanation":""},
+                            {**valid,"extra":1},{**valid,"outcome":"UNKNOWN"}):
+                with self.assertRaises(ValueError):l.structured_receipt(c,json.dumps(invalid))
+            with self.assertRaises(ValueError):l.structured_receipt(c,"{\"outcome\":\"PASS\","+json.dumps(valid)[1:])
+        with self.assertRaises(ValueError):l.controller({**ctx,"evidence":ctx["evidence"]*2})

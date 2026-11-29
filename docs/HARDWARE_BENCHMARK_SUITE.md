@@ -75,3 +75,7 @@ Physical render only: sample NVIDIA pmon with two timed cycles; use the second c
 ### Candidate timestamp header compatibility (unreleased)
 
 Accept both `#Time` and `# Time` header spellings by stripping the comment marker before tokenization. Case and leading whitespace are normalized; required column names, two distinct timed cycles, exact PID/index, positive SM and unique PCI gates remain unchanged. Synthetic regression covers both spellings, repeated headers, missing counters, wrong PID/device, invalid metric and malformed header. No native result is implied; exact-SHA CI and operator rerun are required.
+
+### Opt-in structured advisory candidate (unreleased)
+
+The schema-2 local binding selects a supervised historical-outcome controller (`local-propose --structured`), one evidence record only. Schema-1 bindings, multiple-evidence legacy behavior and historical receipts remain unchanged. Controller actions and rationales are deterministic recommendations, never executable permissions. The model explains the selected action using single-turn conversation and a JSON schema; mismatched fields, duplicate keys, extra fields, missing explanation and unsafe authorization are rejected. Free-form explanation still requires human semantic review. A successful response receipt is recomputed on read. No native inference, autonomous reasoning approval or deployment authorization is implied by synthetic tests. Rollback: revert candidate code; retain existing registry and schema-2 cases for compatible readers; do not reinterpret schema-2 records as schema-1.

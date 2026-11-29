@@ -376,7 +376,7 @@ def ai_result(root,sid):
             "binding":binding,"resource_receipt_sha256":admission["receipt_sha256"],"elapsed_seconds":metrics["elapsed_seconds"],
             "output_bytes":metrics["output_bytes"],"output_sha256":metrics["output_sha256"],
             "runtime_timing":metrics.get("runtime_timing"),"model_identity_verified":False,"gpu_usage_verified":False,
-            **{k:metrics[k] for k in ("prompt_timing","offload_observation","process_observation") if k in metrics},
+            **{k:metrics[k] for k in ("prompt_timing","offload_observation","process_observation","structured_policy") if k in metrics},
             "hub_paid_model_calls":0,"scope":"trusted runtime response completion; not independent proof of real model inference or generated tokens"}
 
 def source_identity():

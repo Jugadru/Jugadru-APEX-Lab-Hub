@@ -45,6 +45,9 @@ def advisory(v):
         o.require(r["status"]=="PASS" and r["runtime_sha256"]==binding["runtime"]["sha256"] and
                   r["model_sha256"]==binding["model"]["sha256"] and r["profile"]==binding["profile"]
                   and a["model_identity_verified"] is False,"Local runtime binding mismatch")
+        if binding["schema"]==2:
+            o.require(r.get("structured_policy")==local_ai.structured_receipt(ctx,a["text"]),
+                      "Structured advisory receipt mismatch")
     else:
         o.require(p in ("manual_ai","mcp_stdio"),"Unsupported advisory provider")
     evidence={}
