@@ -13,6 +13,8 @@
 - Add optional small registry-volume I/O measurement and recognized CPU thermal observation; bind component hashes.
 - Native physical validation still pending.
 
+- Add standalone read-only cgroup membership, scheduler and visible ancestor counter diagnostics; enforcement remains NOT_VERIFIED.
+
 ## 3.2.5 — Hardware benchmark suite (3.2.0–3.2.5)
 
 - 3.2.0: Linux hardware baseline, CPU affinity/RAM/cgroup/NVIDIA observation.
