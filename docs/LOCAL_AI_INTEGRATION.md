@@ -11,3 +11,13 @@ python3 -m hub.ai_gateway --registry PATH local-run ID --plan-sha256 HASH --runt
 ```
 
 Select actual verified memory IDs in manifest; explicit Architect revision metadata denied. Inspect approved plan before executing; hashes bind executable/model bytes and profile, not model identity or linked libraries. Approval expires after 15 minutes; preflight rechecks hashes before claim, execution consumes one attempt; interrupted or failed execution cannot replay. local-recover marks abandoned LOCAL_RUNNING as LOCAL_FAILED after operator inspects child processes. Local runtime output is untrusted advisory text, not executable or validated scientific evidence. No auto-adoption, code writes or promotion. Fixture subprocess test demonstrates adapter and registry, not genuine model inference. Revert code to roll back; preserve private registry history. Existing external/manual bridges unchanged.
+
+## Candidate 3.2.5 — original evidence review
+
+For an existing recorded advisory, explicitly bind the private memory and original evidence registry roots:
+
+```sh
+python3 -m hub.ai_validation --registry ADVISORY advisory ID --memory MEMORY --source SOURCE
+```
+
+Both roots are required together; all selected records must originate from the supplied source registry. The verifier reads the immutable memory, compares its exact metadata with the released context and reprojects the original source using the existing knowledge domain validators. The report includes per-record status and the actual domain verification scope; missing, damaged or mismatched evidence blocks disposition. This is a read-only point-in-time comparison, not a new test, full source-code audit, independent scientific review or model semantic validation. Research comparison scope is limited to its existing projection contract. Do not copy private reports into the public repository. Historical invocations without the optional roots are unchanged; semantic validation remains NOT_RUN and promotion unauthorized.

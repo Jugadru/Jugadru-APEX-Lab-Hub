@@ -8,6 +8,7 @@ import sys
 from . import dashboard, gateway as g, orchestrator as o, chatgpt_bridge as chat
 from . import codex_bridge as codex, code_builder as b, knowledge, local_ai
 from .registry import ident
+from . import ai_gateway
 
 SCHEMA=1
 MAX_CLAIMS=16
@@ -125,8 +126,35 @@ def claims(data,evidence,refs):
         results.append({"id":cid,"kind":kind,"status":status})
     return results
 
-def review_db(db,kind,sid,manifest=None):
+def reverify_sources(context,memory_root,source_root):
+    """Reproject preserved evidence through the existing domain validators, without execution."""
+    memory=ai_gateway.ReadOnlyMemory(memory_root)
+    results=[]
+    for item in context["evidence"]:
+        mid=item["memory_id"]
+        result={"memory_id":mid,"status":"BLOCKED","scope":None}
+        try:
+            row=memory.get(mid)
+            if ai_gateway.summarize(row,context["department"])!=item:
+                result["status"]="FAIL"
+            else:
+                e=row["evidence"]
+                actual=knowledge.project(e["kind"],source_root,e["source_id"])
+                if actual==e:
+                    result["scope"]=actual["content"]["verification_scope"]
+                    result["status"]="PASS"
+                else:
+                    result["status"]="FAIL"
+        except (ValueError,OSError,KeyError,TypeError,AttributeError,sqlite3.Error):
+            # Missing, invalid or tampered input cannot support a successful review.
+            pass
+        results.append(result)
+    return results
+
+def review_db(db,kind,sid,manifest=None,*,memory_root=None,source_root=None):
     o.require(kind in ("advisory","codex"),"Unsupported response kind")
+    o.require((memory_root is None)==(source_root is None) and
+              (memory_root is None or kind=="advisory"),"Paired advisory memory and source roots required")
     v=stored(db,kind,sid)
     if kind=="advisory":
         provider,evidence,refs,digest=advisory(v)
@@ -137,29 +165,38 @@ def review_db(db,kind,sid,manifest=None):
         extra={"edit_count":count,"builder_state":state}
     checked=claims(manifest if manifest is not None else {"schema":1,"claims":[]},evidence,cited)
     blocked=any(x["status"] in ("CONTRADICTED","UNSUPPORTED") for x in checked)
+    source_status="NOT_RUN"
+    if memory_root is not None:
+        verified=reverify_sources(v["plan"]["context"],memory_root,source_root)
+        source_status=("PASS" if verified and all(x["status"]=="PASS" for x in verified)
+                       else "FAIL" if any(x["status"]=="FAIL" for x in verified) else "BLOCKED")
+        blocked=blocked or source_status!="PASS"
+        extra["source_checks"]=verified
     report={"schema":SCHEMA,"kind":kind,"case_id":sid,"provider":provider,"plan_sha256":v["plan_sha256"],
             "source_snapshot_sha256":g.sha_json(v),"response_sha256":digest,"integrity":"PASS",
             "claims":checked,"claim_manifest_sha256":g.sha_json(manifest) if manifest is not None else None,
             "disposition":"BLOCKED" if blocked else "REVIEW_REQUIRED",
             "semantic_validation":"NOT_RUN","claim_extraction":"OPERATOR_DECLARED_NOT_VERIFIED",
-            "source_evidence_reverification":"NOT_RUN","model_identity_verified":False,
+            "source_evidence_reverification":source_status,"model_identity_verified":False,
             "execution_authorized":False,"promotion_authorized":False,"memory_adoption_authorized":False,**extra}
     return {**report,"report_sha256":g.sha_json(report)}
 
-def review(root,kind,sid,manifest=None):
+def review(root,kind,sid,manifest=None,*,memory_root=None,source_root=None):
     o.require(kind in ("advisory","codex"),"Unsupported response kind")
     with closing(sqlite3.connect(dashboard.checked_db(root).as_uri()+"?mode=ro",uri=True,timeout=5)) as db:
         db.row_factory=sqlite3.Row
         db.execute("PRAGMA query_only=ON");db.execute("PRAGMA trusted_schema=OFF");db.execute("BEGIN")
         o.require(db.execute("PRAGMA user_version").fetchone()[0]==1,"Unsupported registry")
-        return review_db(db,kind,sid,manifest)
+        return review_db(db,kind,sid,manifest,memory_root=memory_root,source_root=source_root)
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument("--registry",type=Path,required=True)
     p.add_argument("kind",choices=("advisory","codex"));p.add_argument("id");p.add_argument("--claims",type=Path)
+    p.add_argument("--memory",type=Path);p.add_argument("--source",type=Path)
     a=p.parse_args()
     try:
-        r=review(a.registry,a.kind,a.id,g.read_request(a.claims) if a.claims is not None else None)
+        r=review(a.registry,a.kind,a.id,g.read_request(a.claims) if a.claims is not None else None,
+                 memory_root=a.memory,source_root=a.source)
         print(json.dumps(r,indent=2,ensure_ascii=True))
         return 1 if r["disposition"]=="BLOCKED" else 0
     except (ValueError,OSError,KeyError,TypeError,AttributeError,sqlite3.Error):

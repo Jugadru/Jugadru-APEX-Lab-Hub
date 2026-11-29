@@ -43,6 +43,45 @@ class KnowledgeTests(unittest.TestCase):
         with self.assertRaises(ValueError):self.k.ingest("department",self.source,sid)
         self.assertEqual(self.k.audit(e["id"],self.source)["status"],"FAIL")
         self.assertEqual(self.k.get(e["id"]),e)
+    def test_advisory_source_reverification(self):
+        from hub import ai_gateway as a, ai_validation as v, local_ai as l
+        sid,result=self.record();e=self.k.ingest("department",self.source,sid)
+        h=a.Advisory(self.root/"advisory")
+        # Synthetic subprocess for contract tests; not a real GGUF inference.
+        exe=self.root/"llama-completion";model=self.root/"fixture.gguf"
+        response={"outcome":"PASS","action":"RUN_TESTS","production_verified":False,
+                  "deployment_authorized":False,"explanation":"Check the recorded source revision."}
+        exe.write_text("#!/usr/bin/python3\nprint("+repr(json.dumps(response))+")\n");exe.chmod(0o700)
+        model.write_bytes(b"GGUFfixture")
+        req={"schema":1,"department":"software","provider":"local_ai","goal":"review_evidence",
+             "evidence_ids":[e["id"]]}
+        p=h.propose(req,self.k.store.root,l.bind(exe,model,"cpu",True))
+        h.approve(p["id"],p["plan_sha256"])
+        run=h.run_local(p["id"],p["plan_sha256"],exe,model)
+        self.assertEqual(run["state"],"RECORDED")
+        roots={"memory_root":self.k.store.root,"source_root":self.source}
+        dbs=[h.store.db,self.k.store.db,self.source/"registry.sqlite3"]
+        before=[f.read_bytes() for f in dbs]
+        out=v.review(h.store.root,"advisory",p["id"],**roots)
+        self.assertEqual(out["source_evidence_reverification"],"PASS")
+        self.assertEqual(out["source_checks"],[{"memory_id":e["id"],"status":"PASS",
+            "scope":"Gateway report and domain artifact bytes"}])
+        self.assertEqual(out["disposition"],"REVIEW_REQUIRED")
+        self.assertEqual(out["semantic_validation"],"NOT_RUN")
+        self.assertFalse(out["promotion_authorized"])
+        self.assertEqual(out["report_sha256"],g.sha_json({k:x for k,x in out.items() if k!="report_sha256"}))
+        self.assertEqual(before,[f.read_bytes() for f in dbs])
+        self.assertEqual(v.review(h.store.root,"advisory",p["id"])["source_evidence_reverification"],"NOT_RUN")
+        with self.assertRaises(ValueError):
+            v.review(h.store.root,"advisory",p["id"],memory_root=self.k.store.root)
+        context=p["plan"]["context"]
+        changed={**context,"evidence":[{**context["evidence"][0],"outcome":"FAIL"}]}
+        self.assertEqual(v.reverify_sources(changed,self.k.store.root,self.source)[0]["status"],"FAIL")
+        (self.source/result["receipt"]["path"]).write_text("{}")
+        out=v.review(h.store.root,"advisory",p["id"],**roots)
+        self.assertEqual(out["source_evidence_reverification"],"BLOCKED")
+        self.assertEqual(out["disposition"],"BLOCKED")
+        self.assertEqual(out["integrity"],"PASS")
     def test_annotation_supersession_and_untrusted_provenance(self):
         sid,_=self.record();e=self.k.ingest("department",self.source,sid)
         a=self.k.annotate(self.annotation(e));self.assertEqual(a["state"],"DECLARED")
