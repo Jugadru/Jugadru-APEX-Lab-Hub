@@ -74,7 +74,7 @@ class LocalAITests(unittest.TestCase):
         from hub import ai_validation as v
         response={"outcome":"PASS","action":"RUN_TESTS","production_verified":False,
                   "deployment_authorized":False,"explanation":"Historical PASS is not a new test result."}
-        script="#!/usr/bin/python3\\nimport sys\\nassert '--conversation' in sys.argv and '--single-turn' in sys.argv and '--json-schema' in sys.argv\\nprint("+repr(json.dumps(response))+")\\n"
+        script="#!/usr/bin/python3\nimport sys\nassert '--conversation' in sys.argv and '--single-turn' in sys.argv and '--json-schema' in sys.argv\nprint("+repr(json.dumps(response))+")\n"
         self.exe.write_text(script)
         binding=l.bind(self.exe,self.model,"cpu",True)
         self.assertEqual(binding["schema"],2)
