@@ -228,7 +228,7 @@ def process_gpu_summary(mode,telemetry,gpu):
             x=capture["samples"][0]
             o.require(x["type"] in ("G","C+G","C/G") and re.fullmatch(r"[0-9]{2}:[0-9]{2}:[0-9]{2}",x["time"]) is not None
                       and all(x[k] is None or type(x[k]) is int and 0<=x[k]<=n
-                              for k,n in (("sm_pct",100),("memory_activity_pct",100),("framebuffer_mb",1048576)),
+                              for k,n in (("sm_pct",100),("memory_activity_pct",100),("framebuffer_mb",1048576))),
                       "Invalid process sample")
             if x["time"] not in seen:seen.add(x["time"]);rows.append(x)
     def peak(key):return max((x[key] for x in rows if x[key] is not None),default=None)
