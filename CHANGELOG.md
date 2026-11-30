@@ -25,6 +25,8 @@
 
 - Add optional bounded b9190 sampler trace patch and private receipt validation; runtime observations remain independently unverified.
 
+- Reuse verified cgroup membership for admission, report visible CPU/RAM/swap/task bounds and fail closed on known finite RAM cap without usage.
+
 ## 3.2.5 — Hardware benchmark suite (3.2.0–3.2.5)
 
 - 3.2.0: Linux hardware baseline, CPU affinity/RAM/cgroup/NVIDIA observation.

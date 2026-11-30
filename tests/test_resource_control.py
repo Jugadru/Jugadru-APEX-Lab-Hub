@@ -39,6 +39,31 @@ class ResourceTests(unittest.TestCase):
             self.assertEqual(r.meminfo(p)["MemAvailable"],512000)
             p.write_text("MemTotal: 1000 kB\n")
             with self.assertRaises(ValueError):r.meminfo(p)
+    def test_verified_visible_caps_in_admission(self):
+        from hub import resource_diagnostics as d
+        values={name:None for name in d.FILES}
+        values.update({"memory.max":2*r.MIB,"memory.current":r.MIB,
+                       "cpu.max":{"quota_usec":50000,"period_usec":100000}})
+        diagnostic={"status":"OBSERVED","configuration_changed":False,"affinity_threads":4,
+                    "scheduler_policy":0,"groups":[{"values":values}],"report_sha256":"a"*64}
+        with patch.object(d,"observe",side_effect=lambda:{**diagnostic,"visible_limits":d.visible_limits(diagnostic)}), \
+             patch.object(r,"meminfo",return_value={"MemTotal":8*1024**3,"MemAvailable":4*1024**3}), \
+             patch.object(r,"gpu_probe",return_value={"status":"NOT_RUN","devices":[]}):
+            snap=r.probe()
+            self.assertEqual(snap["ram"]["effective_available_bytes"],r.MIB)
+            self.assertEqual(snap["cgroup_v2_limits"]["cpu"]["visible_quota_cores"],.5)
+            self.assertEqual(r.admit(binding(),snap,counts())["status"],"BLOCKED")
+            values["memory.current"]=None
+            snap=r.probe()
+            self.assertEqual(snap["ram"]["status"],"INCONCLUSIVE")
+            self.assertIsNone(snap["ram"]["effective_available_bytes"])
+            self.assertIn("RAM_HEADROOM_UNAVAILABLE",r.admit(binding(),snap,counts())["reasons"])
+            values["memory.max"]=None
+            snap=r.probe()
+            self.assertEqual(snap["ram"]["cgroup_v2_observation"],"PARTIAL")
+            self.assertIsNone(snap["ram"]["cgroup_v2_available_bytes"])
+            self.assertEqual(snap["cgroup_v2_limits"]["enforcement"],"NOT_VERIFIED")
+
     def test_gateway_gate_and_actual_claim_history(self):
         with tempfile.TemporaryDirectory() as t:
             root=Path(t);h=a.Advisory(root/"state");mem=k.Knowledge(root/"memory")

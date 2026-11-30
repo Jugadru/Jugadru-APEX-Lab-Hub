@@ -129,6 +129,47 @@ def deltas(before, after):
         result.append({"depth": a["depth"], "counter_deltas": changes})
     return result
 
+def visible_limits(report):
+    """Combine visible ancestor caps; absent/partial counters never prove unlimited resources."""
+    rows = report.get("groups", [])
+    stable = (report.get("status") in ("OBSERVED", "INCONCLUSIVE") and bool(rows)
+              and report.get("configuration_changed") is False)
+    result = {"scope": "visible current-process cgroup only; not reservation or enforcement",
+              "membership_observed": stable, "enforcement": "NOT_VERIFIED"}
+    for key, limit, current in (("memory", "memory.max", "memory.current"),
+                                ("swap", "memory.swap.max", "memory.swap.current"),
+                                ("tasks", "pids.max", "pids.current")):
+        caps, room = [], []
+        missing = False
+        finite_unreadable = False
+        for row in rows if stable else []:
+            values = row["values"]
+            cap, used = values[limit], values[current]
+            if type(cap) is int and cap >= 0:
+                caps.append(cap)
+                if type(used) is int and used >= 0:
+                    room.append(max(0, cap - used))
+                else:
+                    finite_unreadable = True
+            elif cap != "max":
+                missing = True
+        state = ("INCONCLUSIVE" if not stable or finite_unreadable else
+                 "PARTIAL" if missing else "OBSERVED")
+        result[key] = {"status": state, "visible_cap": min(caps) if caps else None,
+                       "visible_headroom": min(room) if room else None,
+                       "finite_cap_without_usage": finite_unreadable}
+    quotas = [row["values"]["cpu.max"] for row in rows] if stable else []
+    cores = [q["quota_usec"] / q["period_usec"] for q in quotas
+             if q is not None and q["quota_usec"] is not None]
+    affinity = report.get("affinity_threads") if stable else None
+    quota = min(cores) if cores else None
+    result["cpu"] = {"status": ("INCONCLUSIVE" if not quotas or all(q is None for q in quotas)
+                                 else "PARTIAL" if any(q is None for q in quotas) else "OBSERVED"),
+                     "visible_quota_cores": quota, "affinity_threads": affinity,
+                     "observed_upper_bound_cores": min(affinity, quota) if affinity is not None and quota is not None else affinity,
+                     "scheduler_policy": report.get("scheduler_policy") if stable else None}
+    return result
+
 def observe(seconds=0, proc=Path("/proc/self")):
     if type(seconds) is not int or not 0 <= seconds <= 10:
         raise ValueError("observation seconds must be 0..10")
@@ -165,6 +206,7 @@ def observe(seconds=0, proc=Path("/proc/self")):
         report["reason"] = "VISIBLE_CONFIGURATION_ONLY"
     except (OSError, ValueError, AttributeError):
         report["reason"] = "MEMBERSHIP_OR_COUNTER_ACCESS_UNAVAILABLE"
+    report["visible_limits"] = visible_limits(report)
     report["report_sha256"] = hashlib.sha256(
         json.dumps(report, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()).hexdigest()
     return report

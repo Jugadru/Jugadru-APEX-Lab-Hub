@@ -41,6 +41,34 @@ class ResourceDiagnosticsTests(unittest.TestCase):
             self.assertIsNone(delta[1]["counter_deltas"]["cpu.stat"])
             self.assertIsNone(d.deltas(after, before)[0]["counter_deltas"]["cpu.stat"])
 
+    def test_visible_ancestor_bounds_and_partial_values(self):
+        def row(**kw):
+            return {"values": {**{name:None for name in d.FILES},**kw}}
+        leaf=row(**{"cpu.max":{"quota_usec":50000,"period_usec":100000},
+                    "memory.max":1000,"memory.current":700,"memory.swap.max":0,"memory.swap.current":0,
+                    "pids.max":100,"pids.current":5})
+        parent=row(**{"cpu.max":{"quota_usec":20000,"period_usec":100000},
+                    "memory.max":2000,"memory.current":1900,"memory.swap.max":"max",
+                    "pids.max":200,"pids.current":199})
+        report={"status":"OBSERVED","configuration_changed":False,"affinity_threads":4,
+                "scheduler_policy":0,"groups":[leaf,parent]}
+        limits=d.visible_limits(report)
+        self.assertEqual(limits["cpu"]["observed_upper_bound_cores"],.2)
+        self.assertEqual(limits["memory"]["visible_cap"],1000)
+        self.assertEqual(limits["memory"]["visible_headroom"],100)
+        self.assertEqual(limits["swap"]["visible_headroom"],0)
+        self.assertEqual(limits["tasks"]["visible_headroom"],1)
+        self.assertEqual(limits["enforcement"],"NOT_VERIFIED")
+        parent["values"]["memory.current"]=None
+        limits=d.visible_limits(report)
+        self.assertTrue(limits["memory"]["finite_cap_without_usage"])
+        self.assertEqual(limits["memory"]["status"],"INCONCLUSIVE")
+        parent["values"]["memory.max"]=None
+        self.assertEqual(d.visible_limits(report)["memory"]["status"],"PARTIAL")
+        report["configuration_changed"]=True
+        self.assertIsNone(d.visible_limits(report)["memory"]["visible_headroom"])
+        self.assertFalse(d.visible_limits(report)["membership_observed"])
+
     def test_live_read_only_observation(self):
         report = d.observe()
         digest = report.pop("report_sha256")

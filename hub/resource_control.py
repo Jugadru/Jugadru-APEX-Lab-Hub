@@ -10,6 +10,7 @@ import subprocess
 import sys
 from . import ai_provider, dashboard, gateway as g, orchestrator as o
 from .registry import now
+from . import resource_diagnostics
 
 MIB=1024**2
 LOCK_ID="b15f92d6dca341d7bc500a1c01881838"
@@ -31,24 +32,8 @@ def meminfo(path=Path("/proc/meminfo")):
     return values
 
 def cgroup_memory():
-    # cgroup v2 only; walk visible ancestors, since a parent may impose the actual limit.
-    root=Path("/sys/fs/cgroup")
-    try:
-        line=next(x for x in Path("/proc/self/cgroup").read_text().splitlines() if x.startswith("0::"))
-        group=root/line[3:].lstrip("/")
-        if not group.is_dir() or not group.resolve().is_relative_to(root.resolve()):return None
-        bounds=[]
-        for p in (group,*group.parents):
-            if not p.is_relative_to(root):break
-            limit=(p/"memory.max")
-            if limit.is_file():
-                value=limit.read_text().strip()
-                if value!="max":
-                    cap=int(value);used=int((p/"memory.current").read_text().strip())
-                    o.require(cap>0 and used>=0,"Invalid cgroup memory")
-                    bounds.append(max(0,cap-used))
-        return min(bounds) if bounds else None
-    except (OSError,ValueError,StopIteration):return None
+    # Compatibility helper. Missing observations never mean an unlimited cgroup.
+    return resource_diagnostics.observe()["visible_limits"]["memory"]["visible_headroom"]
 
 def gpu_probe():
     # Fixed OS utility, no user command or device selection. No claim of actual offload.
@@ -71,16 +56,25 @@ def gpu_probe():
     except (OSError,ValueError,subprocess.SubprocessError):return {"status":"INCONCLUSIVE","devices":[]}
 
 def probe():
+    diagnostics=resource_diagnostics.observe()
+    limits=diagnostics["visible_limits"]
     try:
-        mem=meminfo();group=cgroup_memory()
-        ram={"status":"OBSERVED","total_bytes":mem["MemTotal"],"available_bytes":mem["MemAvailable"],
-             "cgroup_v2_available_bytes":group,"effective_available_bytes":min(mem["MemAvailable"],group) if group is not None else mem["MemAvailable"]}
+        mem=meminfo();observed=limits["memory"];group=observed["visible_headroom"]
+        # An observed finite cap with unknown usage must not be silently ignored.
+        ram={"status":"INCONCLUSIVE" if observed["finite_cap_without_usage"] else "OBSERVED",
+             "total_bytes":mem["MemTotal"],"available_bytes":mem["MemAvailable"],
+             "cgroup_v2_available_bytes":group,
+             "cgroup_v2_observation":observed["status"],
+             "effective_available_bytes":None if observed["finite_cap_without_usage"] else
+                 min(mem["MemAvailable"],group) if group is not None else mem["MemAvailable"],
+             "headroom_scope":"host and observed visible caps only; missing bounds are not unlimited"}
     except (OSError,ValueError):ram={"status":"INCONCLUSIVE"}
     try:
         cpu={"status":"OBSERVED","affinity_threads":len(os.sched_getaffinity(0)),
              "load_average_1m":round(os.getloadavg()[0],3)}
     except (OSError,AttributeError):cpu={"status":"INCONCLUSIVE"}
     return {"at":now(),"cpu":cpu,"ram":ram,"gpu":gpu_probe(),
+            "cgroup_v2_limits":limits,"cgroup_diagnostics_sha256":diagnostics["report_sha256"],
             "scope":"point-in-time Linux observation; cgroup v1 and hardware isolation not verified"}
 
 def usage(db,at=None):
