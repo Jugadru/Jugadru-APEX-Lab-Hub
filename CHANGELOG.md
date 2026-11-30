@@ -23,6 +23,8 @@
 
 - Add read-only five-outcome paired prompt review with exact context, runtime, model, adapter and source evidence checks; no automatic semantic certification.
 
+- Add optional bounded b9190 sampler trace patch and private receipt validation; runtime observations remain independently unverified.
+
 ## 3.2.5 — Hardware benchmark suite (3.2.0–3.2.5)
 
 - 3.2.0: Linux hardware baseline, CPU affinity/RAM/cgroup/NVIDIA observation.

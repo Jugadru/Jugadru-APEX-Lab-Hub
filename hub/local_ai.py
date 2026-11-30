@@ -13,6 +13,7 @@ import tempfile
 import time
 from . import gateway as g, orchestrator as o
 from .registry import encode
+from . import llama_token_trace
 
 PROFILES={"cpu":{"threads":2,"gpu_layers":0},"hybrid":{"threads":2,"gpu_layers":8}}
 MAX_MODEL=4*1024**3
@@ -222,6 +223,7 @@ def infer(executable,model,binding,context):
         work=Path(tmp);f=work/"prompt.txt";f.write_bytes(prompt_bytes)
         env={"PATH":os.defpath,"HOME":tmp,"XDG_CACHE_HOME":tmp,"XDG_CONFIG_HOME":tmp,
              "LANG":"C.UTF-8","OMP_NUM_THREADS":"2"}
+        if binding["schema"]==2:env["APEX_SAMPLE_TRACE_V1"]="1"
         if binding["gpu_layers"]==0:env["CUDA_VISIBLE_DEVICES"]=""
         start=time.monotonic()
         with (work/"stdout").open("xb") as out,(work/"stderr").open("xb") as err:
@@ -243,7 +245,8 @@ def infer(executable,model,binding,context):
         o.require(o.digest(f)==prompt_observation["prompt_sha256"] and o.digest(adapter)==adapter_digest,
                   "Prompt or adapter changed during run")
         structure={"structured_policy":structured_receipt(context,text)} if binding["schema"]==2 else {}
-        return text,{**structure,"runtime_sha256":binding["runtime"]["sha256"],"model_sha256":binding["model"]["sha256"],
+        trace={"sample_trace":llama_token_trace.parse(errors)} if binding["schema"]==2 else {}
+        return text,{**structure,**trace,"runtime_sha256":binding["runtime"]["sha256"],"model_sha256":binding["model"]["sha256"],
             "profile":binding["profile"],"elapsed_seconds":elapsed,"output_sha256":hashlib.sha256(raw).hexdigest(),
             "output_bytes":len(raw),"gpu_usage_verified":False,"model_identity_verified":False,
             "network_sandbox":False,"hub_paid_model_calls":0,"runtime_timing":timing(errors),

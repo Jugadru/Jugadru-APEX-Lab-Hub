@@ -8,7 +8,7 @@ import sys
 from . import dashboard, gateway as g, orchestrator as o, chatgpt_bridge as chat
 from . import codex_bridge as codex, code_builder as b, knowledge, local_ai
 from .registry import ident
-from . import ai_gateway
+from . import ai_gateway, llama_token_trace
 
 SCHEMA=1
 MAX_CLAIMS=16
@@ -57,6 +57,9 @@ def advisory(v):
                               ("prompt_sha256","adapter_sha256","context_sha256"))
                       and observed["scope"]=="adapter input file; not runtime chat template or sampled token IDs",
                       "Local prompt observation mismatch")
+        if "sample_trace" in r:
+            o.require(binding["schema"]==2,"Unexpected sampler trace mode")
+            llama_token_trace.validate(r["sample_trace"])
         if binding["schema"]==2:
             o.require(r.get("structured_policy")==local_ai.structured_receipt(ctx,a["text"]),
                       "Structured advisory receipt mismatch")
