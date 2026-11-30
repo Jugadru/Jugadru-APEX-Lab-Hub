@@ -29,6 +29,8 @@
 
 - Add opt-in bounded CPU quota/throttling experiment in an already approved exclusive cgroup leaf; default NOT_RUN, no cgroup writes.
 
+- Add external full Monza UI benchmark candidate and paired full sporting-hash/frame-interval review; native execution remains pending.
+
 ## 3.2.5 — Hardware benchmark suite (3.2.0–3.2.5)
 
 - 3.2.0: Linux hardware baseline, CPU affinity/RAM/cgroup/NVIDIA observation.
