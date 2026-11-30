@@ -98,15 +98,19 @@ def validate(v,mode):
             "draw_calls_min":min(draws),"draw_calls_max":max(draws),
             "scope":"CPU-observed post-draw signal intervals, not GPU duration or displayed FPS"}
 
-def compare(base,render):
-    validate(base,"headless");metrics=validate(render,"render")
-    base_telemetry=telemetry(base,"headless");render_telemetry=telemetry(render,"render")
-    o.require(base["schema"]==render["schema"],"Different measurement policy")
+def compare_trace(base,render):
     same_input=all(base[k]==render[k] for k in ("initial_hash","command_hash","fixture","seed","speed_requested"))
     o.require(same_input,"Different initial sporting fixture or commands")
     first=next((i+1 for i,(a,b) in enumerate(zip(base["hashes"],render["hashes"])) if a!=b),None)
     if first is None and base["ticks"]!=render["ticks"]:first=min(base["ticks"],render["ticks"])+1
     same=first is None and base["final_state_hash"]==render["final_state_hash"]
+    return same,first
+
+def compare(base,render):
+    validate(base,"headless");metrics=validate(render,"render")
+    base_telemetry=telemetry(base,"headless");render_telemetry=telemetry(render,"render")
+    o.require(base["schema"]==render["schema"],"Different measurement policy")
+    same,first=compare_trace(base,render)
     return {"schema":1,"sporting_trace_comparison":"PASS" if same else "FAIL",
             "first_divergent_tick":first,"headless_ticks":base["ticks"],"render_ticks":render["ticks"],
             "headless_final_hash":base["last_hash"],"render_final_hash":render["last_hash"],"render_observation":metrics,
