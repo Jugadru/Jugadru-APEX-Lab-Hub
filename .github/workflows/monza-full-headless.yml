@@ -1,0 +1,111 @@
+name: Explicit Monza full headless evidence
+# One targeted hosted experiment, not a permanent full-race check on every push.
+on:
+  push:
+    branches: [feature/hardware-benchmark-suite-3-2-5]
+    paths: ['.github/workflows/monza-full-headless.yml']
+permissions:
+  contents: read
+jobs:
+  full-distance-headless:
+    if: github.repository == 'Jugadru/Jugadru-APEX-Lab-Hub'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          path: hub
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Jugadru/APEX-Simulation
+          ref: 9869ca56399803bf062a5b19940d9968091e7535
+          path: race-game
+          persist-credentials: false
+      - uses: chickensoft-games/setup-godot@ac93246ea68518a384c1c280a496e5989341f2f6
+        with:
+          version: '4.7.2'
+          use-dotnet: false
+      - name: Run full native headless UI workload, without changing game scheduler
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/race-game"
+          test "$(git rev-parse HEAD)" = 9869ca56399803bf062a5b19940d9968091e7535
+          test -z "$(git status --porcelain --untracked-files=no)"
+          test "$(git -C "$GITHUB_WORKSPACE/hub" rev-parse HEAD)" = "$GITHUB_SHA"
+          script=tests/apex_hub_full_race.gd
+          test ! -e "$script"
+          cp "$GITHUB_WORKSPACE/hub/benchmarks/full_race_monza.gd" "$script"
+          export XDG_DATA_HOME="$RUNNER_TEMP/full-monza-data"
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/full-monza-config"
+          export XDG_CACHE_HOME="$RUNNER_TEMP/full-monza-cache"
+          mkdir -m 700 "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
+          godot --version
+          sha256sum "$script" "$(readlink -f "$(command -v godot)")"
+          timeout 240s godot --headless --single-threaded-scene --path . --import > "$RUNNER_TEMP/full-monza-import.log" 2>&1 || { cat "$RUNNER_TEMP/full-monza-import.log"; exit 1; }
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:)' "$RUNNER_TEMP/full-monza-import.log"; then cat "$RUNNER_TEMP/full-monza-import.log"; exit 1; fi
+          timeout 30s godot --headless --path . --check-only --script "res://$script" > "$RUNNER_TEMP/full-monza-parse.log" 2>&1 || { cat "$RUNNER_TEMP/full-monza-parse.log"; exit 1; }
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:)' "$RUNNER_TEMP/full-monza-parse.log"; then cat "$RUNNER_TEMP/full-monza-parse.log"; exit 1; fi
+          export APEX_FULL_RACE_MODE=headless APEX_FULL_RACE_APPROVED=1
+          # External deadline slightly exceeds harness cooperative deadline.
+          timeout --kill-after=10s 3650s /usr/bin/time -f '%e %U %S %M' -o "$RUNNER_TEMP/full-monza-time.txt" godot --headless --path . --script "res://$script" > "$RUNNER_TEMP/full-monza.log" 2>&1 || { tail -n 100 "$RUNNER_TEMP/full-monza.log"; exit 1; }
+          tail -n 100 "$RUNNER_TEMP/full-monza.log"
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:|APEX_FULL_RACE_BLOCKED)' "$RUNNER_TEMP/full-monza.log"; then exit 1; fi
+          git diff --exit-code HEAD --
+          test -z "$(git status --porcelain --untracked-files=no)"
+          cd "$GITHUB_WORKSPACE/hub"
+          python3 -B - <<'PY'
+          import json,os,pathlib,shutil
+          from hub import full_race_review as r, orchestrator as o, gateway as g
+          temp=pathlib.Path(os.environ["RUNNER_TEMP"])
+          files=list(pathlib.Path(os.environ["XDG_DATA_HOME"]).rglob("apex_full_race_monza.json"))
+          assert len(files)==1
+          row,sha=r.load(files[0])
+          r.validate(row,"headless")
+          assert row["schema"]==2 and row["ticks"]>=8
+          assert row["initial_hash"]=="8b732a9c1888acba2f49dffdadf8a493832c35148f0afc6cfadb36dc17a91bff"
+          assert row["command_hash"]=="468c369cfc29fc47c9a3bba8dc8df17bb14d02b1e465f2c67cf35d54cc7abe90"
+          # Exact prefix from two successful prior headless/render runs of this fixture.
+          expected=[
+              "8628167f90fe29794549986b0263c375130e9fab9b9dab2cbaffae267bfb0463",
+              "aa7644a5001cfd6db6b809d9b1a09144493a0fd7c4aa7a501bb530ce489e0d85",
+              "f4b16680d49b707ba35b3b53f03daa4893687ff4abcda2b90b239f699bbbd2a7",
+              "2d363de008bb2f80e5d45f7e8d1d2b1cdf7de47d90cf92e0f8ffc61dc6236dc9",
+              "f44655281fe3d22b2f51105d3455152763c8c5e57f657d6911fe5d9a7f909126",
+              "068f9ca47777e22658720bbd28aeba3e8511f72a2a24d5b7da0fc0325b9def68",
+              "6667b3a9a10c84cd109f59881ef53c021e88a955e34577189d3d3f67e47641b9",
+              "e180b069632e576a9bee0eb42faabe8efb181091c5d76acdf76d5c873b0135f5"]
+          assert row["hashes"][:8]==expected
+          lines=(temp/"full-monza.log").read_text().splitlines()
+          marker="APEX_FULL_RACE_FINISH "
+          matches=[x[len(marker):] for x in lines if x.startswith(marker)]
+          assert len(matches)==1
+          finish=json.loads(matches[0])
+          assert finish["cars"]==24 and 1<=finish["full_distance_finishers"]<=finish["actual_finishers"]<=24
+          assert finish["max_completed_laps"]>=53 and finish["classification_validated"] is True
+          assert finish["commands_consumed"]==2 and finish["ticks"]==row["ticks"] and finish["last_hash"]==row["last_hash"]
+          assert lines.count(f"APEX_FULL_RACE_RECORDED {row['ticks']} {row['last_hash']}")==1
+          telemetry=r.telemetry(row,"headless")
+          # Public fixture only: retain the sporting trace and sanitized summaries,
+          # never publish raw process receipt, PID, uptime or private operator data.
+          out={k:row[k] for k in ("schema","mode","track","laps","seed","fixture","speed_requested","finished","ticks","initial_hash","command_hash","last_hash","final_state_hash","hashes","elapsed_usec")}
+          out.update(game_sha="9869ca56399803bf062a5b19940d9968091e7535",hub_sha=os.environ["GITHUB_SHA"],
+              harness_sha256=o.digest(pathlib.Path("benchmarks/full_race_monza.gd")),
+              godot_sha256=o.digest(pathlib.Path(shutil.which("godot")).resolve()),
+              raw_receipt_sha256=sha,finish=finish,short_prefix="PASS",
+              memory_observation=telemetry,physical_gpu="NOT_RUN",full_render="NOT_RUN")
+          out["report_sha256"]=g.sha_json(out)
+          dest=temp/"monza-public-sporting-trace";dest.mkdir()
+          (dest/"trace.json").write_text(json.dumps(out,indent=2))
+          summary={k:v for k,v in out.items() if k!="hashes"}
+          print("APEX_FULL_MONZA_HEADLESS_PASS",json.dumps(summary,sort_keys=True))
+          PY
+      - name: Retain public fixture sporting trace only
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: monza-headless-public-sporting-trace
+          path: ${{ runner.temp }}/monza-public-sporting-trace/trace.json
+          retention-days: 7
+          if-no-files-found: error

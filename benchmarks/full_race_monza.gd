@@ -217,6 +217,19 @@ func run() -> void:
 	if session.hashes.size() != session.tick or session.tick == 0:
 		fail("incomplete hash sequence")
 		return
+	# RaceEngine can terminate when every car retires; that is not a 53-lap benchmark.
+	var actual_finishers := 0
+	var full_distance_finishers := 0
+	var max_completed_laps := 0
+	for car in host.race.cars:
+		if bool(car.get("finished",false)) and float(car.get("finish_time",-1.0))>=0.0 and not bool(car.get("classified_no_finish",false)) and not bool(car.get("fuel_dnf_0701",false)):
+			actual_finishers+=1
+			var completed_laps: int = int(car.get("finish_laps",0))
+			max_completed_laps=maxi(max_completed_laps,completed_laps)
+			if completed_laps>=53: full_distance_finishers+=1
+	if host.race.cars.size()!=24 or not host.race.finish_results_validated or host.race.first_finish_at<0.0 or full_distance_finishers<1 or session.cursor!=2 or session.commands.size()!=2:
+		fail("full-distance finish or classification missing")
+		return
 	var final_hash: String = Codec.sporting_hash(host.race,session.policy)
 	var hashes: Array = Array(session.hashes)
 	var report := {"schema":2,"mode":mode,"track":"ITA","laps":53,"seed":660,"fixture":"stock_ui_v1",
@@ -236,5 +249,6 @@ func run() -> void:
 		return
 	out.store_string(JSON.stringify(report))
 	out.close()
+	print("APEX_FULL_RACE_FINISH ",JSON.stringify({"cars":host.race.cars.size(),"actual_finishers":actual_finishers,"full_distance_finishers":full_distance_finishers,"max_completed_laps":max_completed_laps,"classification_validated":true,"commands_consumed":session.cursor,"ticks":session.tick,"last_hash":hashes[-1]}))
 	print("APEX_FULL_RACE_RECORDED ",session.tick," ",hashes[-1])
 	quit(0)

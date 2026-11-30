@@ -41,6 +41,8 @@
 
 - Add bounded opt-in private full-race GPU observation and exact PID/start-tick/race-window attribution using existing NVIDIA pmon helpers.
 
+- Run an explicitly scoped hosted full-distance Monza headless baseline, requiring actual 53-lap finish and validated classification; retain sanitized public sporting trace only.
+
 ## 3.2.5 — Hardware benchmark suite (3.2.0–3.2.5)
 
 - 3.2.0: Linux hardware baseline, CPU affinity/RAM/cgroup/NVIDIA observation.
