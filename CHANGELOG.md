@@ -27,6 +27,8 @@
 
 - Reuse verified cgroup membership for admission, report visible CPU/RAM/swap/task bounds and fail closed on known finite RAM cap without usage.
 
+- Add opt-in bounded CPU quota/throttling experiment in an already approved exclusive cgroup leaf; default NOT_RUN, no cgroup writes.
+
 ## 3.2.5 — Hardware benchmark suite (3.2.0–3.2.5)
 
 - 3.2.0: Linux hardware baseline, CPU affinity/RAM/cgroup/NVIDIA observation.
