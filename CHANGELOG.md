@@ -45,6 +45,8 @@
 
 - Pin the observed full-distance Monza public trace to its exact hosted report digest and compare private render receipts with independent telemetry gates.
 
+- Verify and retain the existing public Monza sporting archive with exact ZIP and report digests, without rerunning the race.
+
 ## 3.2.5 — Hardware benchmark suite (3.2.0–3.2.5)
 
 - 3.2.0: Linux hardware baseline, CPU affinity/RAM/cgroup/NVIDIA observation.

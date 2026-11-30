@@ -1,0 +1,88 @@
+name: Explicit Monza baseline preservation
+# One targeted verification of an existing public artifact, not a new race.
+on:
+  push:
+    branches: [feature/hardware-benchmark-suite-3-2-5]
+    paths: ['.github/workflows/monza-baseline-preserve.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify-public-baseline:
+    if: github.repository == 'Jugadru/Jugadru-APEX-Lab-Hub'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Retrieve exact original public artifact
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir -m 700 "$RUNNER_TEMP/verified-monza-baseline"
+          archive="$RUNNER_TEMP/verified-monza-baseline/original.zip"
+          curl --fail --silent --show-error --location \
+            --proto '=https' --proto-redir '=https' \
+            --connect-timeout 15 --max-time 60 --max-filesize 878038 \
+            --retry 0 --header "Authorization: Bearer $GH_TOKEN" \
+            --header "Accept: application/vnd.github+json" \
+            --output "$archive" \
+            https://api.github.com/repos/Jugadru/Jugadru-APEX-Lab-Hub/actions/artifacts/15435210772/zip
+          test "$(stat -c %s "$archive")" = 878038
+          printf '%s  %s\n' '079a9c43ae43c02d543668e6730fd0fca2a0a0a5fb03082a7e307dd1bb2e4ee9' "$archive" | sha256sum --check
+      - name: Verify archived trace and reject tampered reference
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B - <<'PY'
+          import copy,hashlib,json,os,pathlib,zipfile
+          from hub import full_race_baseline as b,full_race_review as r,gateway as g,orchestrator as o
+          dest=pathlib.Path(os.environ["RUNNER_TEMP"])/"verified-monza-baseline"
+          archive=dest/"original.zip"
+          archive_sha=o.digest(archive)
+          assert archive_sha=="079a9c43ae43c02d543668e6730fd0fca2a0a0a5fb03082a7e307dd1bb2e4ee9"
+          with zipfile.ZipFile(archive) as z:
+              entries=z.infolist()
+              assert len(entries)==1 and entries[0].filename=="trace.json" and not entries[0].is_dir()
+              assert 0<entries[0].file_size<=r.MAX_BYTES and not entries[0].flag_bits & 1
+              with z.open(entries[0]) as stream:
+                  raw=stream.read(r.MAX_BYTES+1)
+          assert len(raw)==entries[0].file_size
+          trace=json.loads(raw,object_pairs_hook=o.unique_object,
+              parse_constant=lambda _: (_ for _ in ()).throw(ValueError("Nonfinite JSON")))
+          canonical=b.validate_baseline(trace)
+          assert len(trace["hashes"])==24037 and trace["last_hash"]==trace["final_state_hash"]
+          # Negative control uses the real public reference, not a simulated render receipt.
+          altered=copy.deepcopy(trace)
+          altered["hashes"][0]="0"*64 if trace["hashes"][0]!="0"*64 else "1"*64
+          altered.pop("report_sha256")
+          altered["report_sha256"]=g.sha_json(altered)
+          try:
+              b.validate_baseline(altered)
+          except ValueError:
+              pass
+          else:
+              raise AssertionError("Altered reference accepted")
+          summary={"schema":1,"status":"PASS","scope":"public baseline archive and canonical report integrity only",
+              "original_run_id":b.RUN_ID,"original_artifact_id":b.ARTIFACT_ID,
+              "archive_sha256":archive_sha,"archive_bytes":archive.stat().st_size,
+              "trace_file_sha256":hashlib.sha256(raw).hexdigest(),"baseline_report_sha256":canonical,
+              "ticks":trace["ticks"],"last_hash":trace["last_hash"],"tamper_control":"PASS",
+              "verification_hub_sha":os.environ["GITHUB_SHA"],"render_comparison":"NOT_RUN",
+              "physical_gpu":"NOT_RUN","promotion_authorized":False}
+          summary["report_sha256"]=g.sha_json(summary)
+          (dest/"verification.json").write_text(json.dumps(summary,indent=2))
+          print("APEX_MONZA_ARCHIVE_VERIFIED",json.dumps(summary,sort_keys=True))
+          PY
+      - name: Retain verified original public archive and receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: monza-verified-public-baseline
+          path: ${{ runner.temp }}/verified-monza-baseline/
+          retention-days: 90
+          if-no-files-found: error
