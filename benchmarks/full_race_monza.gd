@@ -98,11 +98,12 @@ func post_draw() -> void:
 
 func run() -> void:
 	var mode := OS.get_environment("APEX_FULL_RACE_MODE")
-	var smoke := mode == "smoke"
-	if mode not in ["headless","render","smoke"] or OS.get_environment("APEX_FULL_RACE_APPROVED") != "1":
+	var render_smoke := mode == "render_smoke"
+	var smoke := mode == "smoke" or render_smoke
+	if mode not in ["headless","render","smoke","render_smoke"] or OS.get_environment("APEX_FULL_RACE_APPROVED") != "1":
 		fail("explicit operator mode and approval required")
 		return
-	render = mode == "render"
+	render = mode == "render" or render_smoke
 	if render == (DisplayServer.get_name().to_lower() == "headless") or FileAccess.file_exists(OUTPUT):
 		fail("wrong display or existing report")
 		return
@@ -144,6 +145,11 @@ func run() -> void:
 	if host.render_mode != 1 or not host.world_container.is_visible_in_tree() or (render and root.size != Vector2i(1920,1080)):
 		fail("3D or exact viewport unavailable")
 		return
+	if render_smoke:
+		var adapter_lower := RenderingServer.get_video_adapter_name().to_lower()
+		if RenderingServer.get_current_rendering_method()!="forward_plus" or not ("llvmpipe" in adapter_lower or "lavapipe" in adapter_lower):
+			fail("software Forward+ renderer not confirmed")
+			return
 	if render: RenderingServer.frame_post_draw.connect(post_draw)
 	process_start_ticks=proc_start_ticks()
 	race_start_uptime_ms=uptime_ms()
@@ -170,23 +176,36 @@ func run() -> void:
 			fail("viewport changed")
 			return
 		if smoke:
-			if Time.get_ticks_usec()-start > 30000000:
-				fail("native smoke deadline")
+			if Time.get_ticks_usec()-start > (90000000 if render_smoke else 30000000) or (render_smoke and session.tick>128):
+				fail("native smoke deadline or tick bound")
 				return
-			if session.tick >= 8:
+			if session.tick >= 8 and (not render_smoke or frame_rows.size()>=3):
 				host.set_process(false)
 				if host.race.finished or session.hashes.size()!=session.tick or session.cursor!=2 or session.commands.size()!=2:
 					fail("native smoke sporting trace or command coverage")
 					return
-				sync_sample(session.tick)
+				active=false
+				if not render_smoke: sync_sample(session.tick)
 				var ended_smoke := Time.get_ticks_usec()
 				memory_sample(ended_smoke)
 				var sample: Dictionary = memory_samples[-1]
-				if sync_checked!=1 or sync_mismatches!=0 or process_start_ticks<=0 or race_start_uptime_ms<0 or int(sample.rss_kib)<=0 or int(sample.hwm_kib)<int(sample.rss_kib):
+				if sync_checked<1 or (not render_smoke and sync_checked!=1) or sync_mismatches!=0 or process_start_ticks<=0 or race_start_uptime_ms<0 or int(sample.rss_kib)<=0 or int(sample.hwm_kib)<int(sample.rss_kib):
 					fail("native smoke presentation handoff or process counters")
 					return
+				if render_smoke:
+					if world_draw_frames!=frame_rows.size()+1:
+						fail("software world viewport draw coverage")
+						return
+					for row in frame_rows:
+						if int(row[0])<=0 or int(row[2])<=0:
+							fail("software frame counters")
+							return
 				# The short smoke never writes a full race receipt.
-				print("APEX_FULL_RACE_NATIVE_SMOKE_PASS ",JSON.stringify({"ticks":session.tick,"cars":host.race.cars.size(),"laps":host.race.lap_count,"commands_consumed":session.cursor,"hashes":session.hashes.size(),"handoff_checked":true,"rss_observed":true,"full_race":false,"physical_gpu":false}))
+				var marker := "APEX_FULL_RACE_RENDER_SMOKE_PASS " if render_smoke else "APEX_FULL_RACE_NATIVE_SMOKE_PASS "
+				print(marker,JSON.stringify({"ticks":session.tick,"cars":host.race.cars.size(),"laps":host.race.lap_count,"commands_consumed":session.cursor,"hashes":session.hashes.size(),"handoff_checked":true,"rss_observed":true,"full_race":false,"physical_gpu":false,
+					"initial_hash":initial_hash,"command_hash":command_hash,"prefix_hashes":Array(session.hashes).slice(0,8),
+					"frame_intervals":frame_rows.size(),"world_draw_frames":world_draw_frames,"sync_checked":sync_checked,"sync_mismatches":sync_mismatches,
+					"renderer":RenderingServer.get_current_rendering_method(),"adapter":RenderingServer.get_video_adapter_name(),"viewport":[root.size.x,root.size.y]}))
 				quit(0)
 				return
 	active = false

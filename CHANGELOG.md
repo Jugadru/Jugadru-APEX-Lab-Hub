@@ -35,6 +35,8 @@
 
 - Add bounded native import/parse and short real-game harness smoke at the pinned Monza revision in the existing hosted workflow; no full-race evidence from smoke.
 
+- Extend pinned native smoke with explicit Forward+ software rendering, real world draw coverage and paired eight-tick sporting prefix; no physical or full-distance certification.
+
 ## 3.2.5 — Hardware benchmark suite (3.2.0–3.2.5)
 
 - 3.2.0: Linux hardware baseline, CPU affinity/RAM/cgroup/NVIDIA observation.

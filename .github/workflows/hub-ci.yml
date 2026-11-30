@@ -460,3 +460,48 @@ jobs:
           git diff --exit-code HEAD --
           test -z "$(git status --porcelain --untracked-files=no)"
           echo "APEX_NATIVE_PINNED_GAME_SMOKE_PASS $(git rev-parse HEAD)"
+      - name: Run short Forward+ software rendering and compare sporting prefix
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/race-game"
+          test "$(git rev-parse HEAD)" = 9869ca56399803bf062a5b19940d9968091e7535
+          export XDG_DATA_HOME="$RUNNER_TEMP/full-race-render-data"
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/full-race-render-config"
+          export XDG_CACHE_HOME="$RUNNER_TEMP/full-race-render-cache"
+          mkdir -m 700 "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
+          shopt -s nullglob
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test "${#icds[@]}" = 1
+          export VK_DRIVER_FILES="${icds[0]}" LIBGL_ALWAYS_SOFTWARE=1
+          export APEX_FULL_RACE_MODE=render_smoke APEX_FULL_RACE_APPROVED=1
+          timeout 120s xvfb-run -a -s "-screen 0 1920x1080x24" godot --path . --rendering-method forward_plus --rendering-driver vulkan --audio-driver Dummy --disable-vsync --fullscreen --resolution 1920x1080 --script res://tests/apex_hub_full_race.gd > "$RUNNER_TEMP/full-race-render-smoke.log" 2>&1 || { cat "$RUNNER_TEMP/full-race-render-smoke.log"; exit 1; }
+          cat "$RUNNER_TEMP/full-race-render-smoke.log"
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:|APEX_FULL_RACE_BLOCKED)' "$RUNNER_TEMP/full-race-render-smoke.log"; then exit 1; fi
+          python3 - <<'PY'
+          import json,os,pathlib,re
+          p=pathlib.Path(os.environ["RUNNER_TEMP"])
+          def record(name,marker):
+              lines=(p/name).read_text().splitlines()
+              matches=[x[len(marker):] for x in lines if x.startswith(marker)]
+              assert len(matches)==1
+              row=json.loads(matches[0])
+              assert row["cars"]==24 and row["laps"]==53 and row["commands_consumed"]==2
+              assert row["hashes"]==row["ticks"] and row["handoff_checked"] is True and row["rss_observed"] is True
+              assert row["full_race"] is False and row["physical_gpu"] is False
+              assert len(row["prefix_hashes"])==8
+              assert all(re.fullmatch(r"[0-9a-f]{64}",h) for h in [row["initial_hash"],row["command_hash"],*row["prefix_hashes"]])
+              return row
+          head=record("full-race-smoke.log","APEX_FULL_RACE_NATIVE_SMOKE_PASS ")
+          render=record("full-race-render-smoke.log","APEX_FULL_RACE_RENDER_SMOKE_PASS ")
+          assert 8<=head["ticks"]<=24 and 8<=render["ticks"]<=128
+          assert render["renderer"]=="forward_plus" and any(x in render["adapter"].lower() for x in ("llvmpipe","lavapipe"))
+          assert render["viewport"]==[1920,1080] and render["frame_intervals"]>=3
+          assert render["world_draw_frames"]==render["frame_intervals"]+1
+          assert render["sync_checked"]>=1 and render["sync_mismatches"]==0
+          assert all(head[k]==render[k] for k in ("initial_hash","command_hash","prefix_hashes"))
+          assert not list(pathlib.Path(os.environ["XDG_DATA_HOME"]).rglob("apex_full_race_monza.json"))
+          print("APEX_SOFTWARE_RENDER_PREFIX_PASS",len(render["prefix_hashes"]),render["frame_intervals"],render["adapter"])
+          PY
+          git diff --exit-code HEAD --
+          test -z "$(git status --porcelain --untracked-files=no)"
