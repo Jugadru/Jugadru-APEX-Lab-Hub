@@ -395,3 +395,68 @@ jobs:
           path: ${{ runner.temp }}/hub-smoke
           retention-days: 7
           if-no-files-found: warn
+
+  full-race-native-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: hub
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Jugadru/APEX-Simulation
+          ref: 9869ca56399803bf062a5b19940d9968091e7535
+          path: race-game
+          persist-credentials: false
+      - name: Prepare reviewed Godot runtime
+        uses: chickensoft-games/setup-godot@ac93246ea68518a384c1c280a496e5989341f2f6
+        with:
+          version: '4.7.2'
+          use-dotnet: false
+      - name: Import pinned game and run short native harness smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/race-game"
+          test "$(git rev-parse HEAD)" = 9869ca56399803bf062a5b19940d9968091e7535
+          test -z "$(git status --porcelain --untracked-files=no)"
+          script=tests/apex_hub_full_race.gd
+          test ! -e "$script"
+          cp "$GITHUB_WORKSPACE/hub/benchmarks/full_race_monza.gd" "$script"
+          sha256sum "$script"
+          export XDG_DATA_HOME="$RUNNER_TEMP/full-race-data"
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/full-race-config"
+          export XDG_CACHE_HOME="$RUNNER_TEMP/full-race-cache"
+          mkdir -m 700 "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
+          godot --version
+          timeout 240s godot --headless --single-threaded-scene --path . --import > "$RUNNER_TEMP/full-race-import.log" 2>&1 || { cat "$RUNNER_TEMP/full-race-import.log"; exit 1; }
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:)' "$RUNNER_TEMP/full-race-import.log"; then
+            cat "$RUNNER_TEMP/full-race-import.log"; exit 1
+          fi
+          timeout 30s godot --headless --path . --check-only --script "res://$script" > "$RUNNER_TEMP/full-race-parse.log" 2>&1 || { cat "$RUNNER_TEMP/full-race-parse.log"; exit 1; }
+          cat "$RUNNER_TEMP/full-race-parse.log"
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:)' "$RUNNER_TEMP/full-race-parse.log"; then exit 1; fi
+          export APEX_FULL_RACE_MODE=smoke APEX_FULL_RACE_APPROVED=1
+          timeout 60s godot --headless --path . --script "res://$script" > "$RUNNER_TEMP/full-race-smoke.log" 2>&1 || { cat "$RUNNER_TEMP/full-race-smoke.log"; exit 1; }
+          cat "$RUNNER_TEMP/full-race-smoke.log"
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:|APEX_FULL_RACE_BLOCKED)' "$RUNNER_TEMP/full-race-smoke.log"; then exit 1; fi
+          python3 - <<'PY'
+          import json,os,pathlib
+          p=pathlib.Path(os.environ["RUNNER_TEMP"])
+          lines=(p/"full-race-smoke.log").read_text().splitlines()
+          marker="APEX_FULL_RACE_NATIVE_SMOKE_PASS "
+          matches=[x[len(marker):] for x in lines if x.startswith(marker)]
+          assert len(matches)==1
+          row=json.loads(matches[0])
+          assert 8<=row["ticks"]<=24 and row["cars"]==24 and row["laps"]==53
+          assert row["commands_consumed"]==2 and row["hashes"]==row["ticks"]
+          assert row["handoff_checked"] is True and row["rss_observed"] is True
+          assert row["full_race"] is False and row["physical_gpu"] is False
+          assert not list(pathlib.Path(os.environ["XDG_DATA_HOME"]).rglob("apex_full_race_monza.json"))
+          PY
+          git diff --exit-code HEAD --
+          test -z "$(git status --porcelain --untracked-files=no)"
+          echo "APEX_NATIVE_PINNED_GAME_SMOKE_PASS $(git rev-parse HEAD)"

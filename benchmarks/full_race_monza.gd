@@ -98,7 +98,8 @@ func post_draw() -> void:
 
 func run() -> void:
 	var mode := OS.get_environment("APEX_FULL_RACE_MODE")
-	if mode not in ["headless","render"] or OS.get_environment("APEX_FULL_RACE_APPROVED") != "1":
+	var smoke := mode == "smoke"
+	if mode not in ["headless","render","smoke"] or OS.get_environment("APEX_FULL_RACE_APPROVED") != "1":
 		fail("explicit operator mode and approval required")
 		return
 	render = mode == "render"
@@ -168,6 +169,26 @@ func run() -> void:
 		if render and root.size != Vector2i(1920,1080):
 			fail("viewport changed")
 			return
+		if smoke:
+			if Time.get_ticks_usec()-start > 30000000:
+				fail("native smoke deadline")
+				return
+			if session.tick >= 8:
+				host.set_process(false)
+				if host.race.finished or session.hashes.size()!=session.tick or session.cursor!=2 or session.commands.size()!=2:
+					fail("native smoke sporting trace or command coverage")
+					return
+				sync_sample(session.tick)
+				var ended_smoke := Time.get_ticks_usec()
+				memory_sample(ended_smoke)
+				var sample: Dictionary = memory_samples[-1]
+				if sync_checked!=1 or sync_mismatches!=0 or process_start_ticks<=0 or race_start_uptime_ms<0 or int(sample.rss_kib)<=0 or int(sample.hwm_kib)<int(sample.rss_kib):
+					fail("native smoke presentation handoff or process counters")
+					return
+				# The short smoke never writes a full race receipt.
+				print("APEX_FULL_RACE_NATIVE_SMOKE_PASS ",JSON.stringify({"ticks":session.tick,"cars":host.race.cars.size(),"laps":host.race.lap_count,"commands_consumed":session.cursor,"hashes":session.hashes.size(),"handoff_checked":true,"rss_observed":true,"full_race":false,"physical_gpu":false}))
+				quit(0)
+				return
 	active = false
 	var ended := Time.get_ticks_usec()
 	var elapsed := ended-start

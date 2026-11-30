@@ -33,6 +33,8 @@
 
 - Add full Monza schema-2 per-process memory and presentation handoff observations; preserve legacy receipt review without equating policies.
 
+- Add bounded native import/parse and short real-game harness smoke at the pinned Monza revision in the existing hosted workflow; no full-race evidence from smoke.
+
 ## 3.2.5 — Hardware benchmark suite (3.2.0–3.2.5)
 
 - 3.2.0: Linux hardware baseline, CPU affinity/RAM/cgroup/NVIDIA observation.
