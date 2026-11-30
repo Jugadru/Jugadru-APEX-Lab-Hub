@@ -25,8 +25,43 @@ def load(path):
 def integer(v,lo,hi):
     return type(v) is int and lo<=v<=hi
 
+def telemetry(v,mode):
+    if v["schema"]==1:return {"status":"NOT_RUN"}
+    t=v["telemetry"];samples=t["memory_samples"]
+    o.require(isinstance(t,dict) and set(t)=={"pid","start_ticks","start_uptime_ms","end_uptime_ms","memory_samples",
+              "sync_checked","sync_mismatches","world_draw_frames"}
+              and integer(t["pid"],1,2**31-1) and integer(t["start_ticks"],-1,2**63-1)
+              and integer(t["start_uptime_ms"],-1,2**63-1) and integer(t["end_uptime_ms"],-1,2**63-1)
+              and isinstance(samples,list) and 1<=len(samples)<=3602,"Invalid telemetry")
+    last=-1;peak_rss=None;peak_hwm=None;peak_video=None;valid=0
+    gaps=[]
+    for row in samples:
+        o.require(isinstance(row,dict) and set(row)=={"elapsed_usec","rss_kib","hwm_kib","engine_video_memory_bytes"}
+                  and integer(row["elapsed_usec"],last+1,v["elapsed_usec"])
+                  and integer(row["rss_kib"],-1,2**53) and integer(row["hwm_kib"],-1,2**53)
+                  and integer(row["engine_video_memory_bytes"],0,2**53),"Invalid memory sample")
+        if last>=0:gaps.append(row["elapsed_usec"]-last)
+        last=row["elapsed_usec"]
+        if row["rss_kib"]>=0 and row["hwm_kib"]>=row["rss_kib"]:
+            valid+=1;peak_rss=max(peak_rss or 0,row["rss_kib"]);peak_hwm=max(peak_hwm or 0,row["hwm_kib"])
+        peak_video=max(peak_video or 0,row["engine_video_memory_bytes"])
+    n=len(v["frames"])+1 if mode=="render" else 0
+    o.require(integer(t["sync_checked"],0,n) and integer(t["sync_mismatches"],0,t["sync_checked"])
+              and integer(t["world_draw_frames"],0,n),"Invalid synchronization counters")
+    complete=(valid==len(samples) and samples[0]["elapsed_usec"]==0 and last==v["elapsed_usec"]
+              and max(gaps,default=0)<=2000000)
+    return {"status":"OBSERVED" if complete else "INCONCLUSIVE","memory_samples":len(samples),
+            "peak_sampled_rss_kib":peak_rss,"peak_observed_hwm_kib":peak_hwm,
+            "peak_engine_reported_video_memory_bytes":peak_video if mode=="render" and peak_video else None,
+            "memory_scope":"Godot PID RSS/HWM and engine-reported allocation; not aggregate or physical GPU VRAM",
+            "sync_checked":t["sync_checked"],"sync_mismatches":t["sync_mismatches"],"world_draw_frames":t["world_draw_frames"],
+            "sync_observation":("NOT_RUN" if mode=="headless" else "FAIL" if t["sync_mismatches"] else
+                "OBSERVED" if t["sync_checked"]>=max(1,n-16) and t["world_draw_frames"]==n else "INCONCLUSIVE"),
+            "visual_position_equivalence_verified":False}
+
 def validate(v,mode):
-    o.require(isinstance(v,dict) and set(v)==FIELDS and type(v["schema"]) is int and v["schema"]==1
+    o.require(isinstance(v,dict) and type(v["schema"]) is int and v["schema"] in (1,2)
+              and set(v)==(FIELDS if v["schema"]==1 else FIELDS|{"telemetry"})
               and v["mode"]==mode and v["track"]=="ITA" and v["laps"]==53 and v["seed"]==660
               and v["fixture"]=="stock_ui_v1" and v["speed_requested"]==32 and v["explicit_3d"] is True
               and v["finished"] is True and v["godot_version"]==[4,7,2],"Full Monza fixture required")
@@ -65,6 +100,8 @@ def validate(v,mode):
 
 def compare(base,render):
     validate(base,"headless");metrics=validate(render,"render")
+    base_telemetry=telemetry(base,"headless");render_telemetry=telemetry(render,"render")
+    o.require(base["schema"]==render["schema"],"Different measurement policy")
     same_input=all(base[k]==render[k] for k in ("initial_hash","command_hash","fixture","seed","speed_requested"))
     o.require(same_input,"Different initial sporting fixture or commands")
     first=next((i+1 for i,(a,b) in enumerate(zip(base["hashes"],render["hashes"])) if a!=b),None)
@@ -73,6 +110,7 @@ def compare(base,render):
     return {"schema":1,"sporting_trace_comparison":"PASS" if same else "FAIL",
             "first_divergent_tick":first,"headless_ticks":base["ticks"],"render_ticks":render["ticks"],
             "headless_final_hash":base["last_hash"],"render_final_hash":render["last_hash"],"render_observation":metrics,
+            "headless_telemetry":base_telemetry,"render_telemetry":render_telemetry,
             "physical_gpu_verified":False,"ram_vram_verified":False,"source_revision_verified":False,
             "performance_acceptance":"NOT_RUN","promotion_authorized":False}
 

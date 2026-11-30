@@ -27,6 +27,27 @@ class FullRaceReviewTests(unittest.TestCase):
         self.assertEqual(r.compare(b,v)["sporting_trace_comparison"],"FAIL")
         v=fixture("render");v["final_state_hash"]="e"*64
         self.assertEqual(r.compare(b,v)["sporting_trace_comparison"],"FAIL")
+    def test_telemetry_observation_and_negative_controls(self):
+        b,v=fixture("headless"),fixture("render")
+        samples=[{"elapsed_usec":0,"rss_kib":100,"hwm_kib":120,"engine_video_memory_bytes":0},
+                 {"elapsed_usec":100000,"rss_kib":110,"hwm_kib":140,"engine_video_memory_bytes":2000}]
+        for x in (b,v):
+            x["schema"]=2;x["telemetry"]={"pid":12,"start_ticks":42,"start_uptime_ms":1000,"end_uptime_ms":1100,
+                "memory_samples":copy.deepcopy(samples),"sync_checked":0,"sync_mismatches":0,"world_draw_frames":0}
+        v["telemetry"].update(sync_checked=11,world_draw_frames=11)
+        result=r.compare(b,v)
+        self.assertEqual(result["render_telemetry"]["sync_observation"],"OBSERVED")
+        self.assertEqual(result["render_telemetry"]["peak_observed_hwm_kib"],140)
+        self.assertEqual(result["headless_telemetry"]["sync_observation"],"NOT_RUN")
+        self.assertFalse(result["physical_gpu_verified"])
+        v["telemetry"]["sync_mismatches"]=1
+        self.assertEqual(r.compare(b,v)["render_telemetry"]["sync_observation"],"FAIL")
+        v["telemetry"]["memory_samples"][0]["rss_kib"]=-1
+        self.assertEqual(r.compare(b,v)["render_telemetry"]["status"],"INCONCLUSIVE")
+        v["telemetry"]["world_draw_frames"]=12
+        with self.assertRaises(ValueError):r.compare(b,v)
+        with self.assertRaises(ValueError):r.compare(fixture("headless"),v)
+
     def test_negative_controls(self):
         b,v=fixture("headless"),fixture("render")
         for k,x in (("finished",False),("laps",3),("explicit_3d",False),("viewport",[1600,900]),
