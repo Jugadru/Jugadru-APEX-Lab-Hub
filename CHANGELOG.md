@@ -21,6 +21,8 @@
 
 - Represent reviewed undelegated department plans as explicit NOT_RUN planning metadata, distinct from completed domain evidence; retain prior records and controller semantics.
 
+- Add read-only five-outcome paired prompt review with exact context, runtime, model, adapter and source evidence checks; no automatic semantic certification.
+
 ## 3.2.5 — Hardware benchmark suite (3.2.0–3.2.5)
 
 - 3.2.0: Linux hardware baseline, CPU affinity/RAM/cgroup/NVIDIA observation.
