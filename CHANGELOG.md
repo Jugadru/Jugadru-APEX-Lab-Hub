@@ -37,6 +37,8 @@
 
 - Extend pinned native smoke with explicit Forward+ software rendering, real world draw coverage and paired eight-tick sporting prefix; no physical or full-distance certification.
 
+- Repair hosted software rendering preflight by provisioning rootless Mesa Vulkan dependencies with explicit manifest and diagnostic logs; preserve all rendering and sporting assertions.
+
 ## 3.2.5 — Hardware benchmark suite (3.2.0–3.2.5)
 
 - 3.2.0: Linux hardware baseline, CPU affinity/RAM/cgroup/NVIDIA observation.

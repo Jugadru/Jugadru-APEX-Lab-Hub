@@ -397,8 +397,8 @@ jobs:
           if-no-files-found: warn
 
   full-race-native-smoke:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -460,6 +460,9 @@ jobs:
           git diff --exit-code HEAD --
           test -z "$(git status --porcelain --untracked-files=no)"
           echo "APEX_NATIVE_PINNED_GAME_SMOKE_PASS $(git rev-parse HEAD)"
+      - name: Prepare explicit rootless Mesa Vulkan runtime
+        shell: bash
+        run: bash "$GITHUB_WORKSPACE/hub/tools/prepare_ci_lavapipe.sh"
       - name: Run short Forward+ software rendering and compare sporting prefix
         shell: bash
         run: |
@@ -470,10 +473,11 @@ jobs:
           export XDG_CONFIG_HOME="$RUNNER_TEMP/full-race-render-config"
           export XDG_CACHE_HOME="$RUNNER_TEMP/full-race-render-cache"
           mkdir -m 700 "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
-          shopt -s nullglob
-          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
-          test "${#icds[@]}" = 1
-          export VK_DRIVER_FILES="${icds[0]}" LIBGL_ALWAYS_SOFTWARE=1
+          test -n "${VK_DRIVER_FILES:-}" && test -r "$VK_DRIVER_FILES"
+          test "$VK_DRIVER_FILES" = "$VK_ICD_FILENAMES"
+          export LIBGL_ALWAYS_SOFTWARE=1
+          echo "Explicit Mesa Vulkan manifest: $VK_DRIVER_FILES"
+          cat "$VK_DRIVER_FILES"
           export APEX_FULL_RACE_MODE=render_smoke APEX_FULL_RACE_APPROVED=1
           timeout 120s xvfb-run -a -s "-screen 0 1920x1080x24" godot --path . --rendering-method forward_plus --rendering-driver vulkan --audio-driver Dummy --disable-vsync --fullscreen --resolution 1920x1080 --script res://tests/apex_hub_full_race.gd > "$RUNNER_TEMP/full-race-render-smoke.log" 2>&1 || { cat "$RUNNER_TEMP/full-race-render-smoke.log"; exit 1; }
           cat "$RUNNER_TEMP/full-race-render-smoke.log"
