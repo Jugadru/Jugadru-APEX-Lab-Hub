@@ -39,6 +39,8 @@
 
 - Repair hosted software rendering preflight by provisioning rootless Mesa Vulkan dependencies with explicit manifest and diagnostic logs; preserve all rendering and sporting assertions.
 
+- Add bounded opt-in private full-race GPU observation and exact PID/start-tick/race-window attribution using existing NVIDIA pmon helpers.
+
 ## 3.2.5 — Hardware benchmark suite (3.2.0–3.2.5)
 
 - 3.2.0: Linux hardware baseline, CPU affinity/RAM/cgroup/NVIDIA observation.
