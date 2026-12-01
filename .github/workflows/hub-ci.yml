@@ -467,6 +467,57 @@ jobs:
           git diff --exit-code HEAD --
           test -z "$(git status --porcelain --untracked-files=no)"
           echo "APEX_NATIVE_PINNED_GAME_SMOKE_PASS $(git rev-parse HEAD)"
+      # One bounded diagnostic for the draft recovery branch only; no full-race receipt.
+      - name: Observe Monza transition at tick 121 on hosted headless
+        if: github.head_ref == 'feature/hardware-benchmark-suite-3-2-5' || github.ref == 'refs/heads/feature/hardware-benchmark-suite-3-2-5'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/race-game"
+          test "$(git rev-parse HEAD)" = e15efce341fb417a499a97a4d7eba77891f6f152
+          test -z "$(git status --porcelain --untracked-files=no)"
+          export XDG_DATA_HOME="$RUNNER_TEMP/probe121-data"
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/probe121-config"
+          export XDG_CACHE_HOME="$RUNNER_TEMP/probe121-cache"
+          mkdir -m 700 "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
+          godot --version | grep -F '4.7.2.stable.official.ed1daf0bf'
+          sha256sum "$(readlink -f "$(command -v godot)")"
+          python3 - <<'PY'
+          import os, pathlib
+          src=pathlib.Path(os.environ["GITHUB_WORKSPACE"])/"hub/benchmarks/full_race_monza.gd"
+          dst=pathlib.Path(os.environ["RUNNER_TEMP"])/"probe_121.gd"
+          source=src.read_text()
+          anchor="\t\tif smoke:\n"
+          assert source.count(anchor)==1
+          probe="\n\t\tif session.tick >= 144:\n\t\t\thost.set_process(false)\n\t\t\tactive = false\n\t\t\tprint(\"APEX_PROBE_121 \", JSON.stringify({\n\t\t\t\t\"ticks\": session.tick,\n\t\t\t\t\"initial_hash\": initial_hash,\n\t\t\t\t\"command_hash\": command_hash,\n\t\t\t\t\"clock\": host.race.clock,\n\t\t\t\t\"racing_line_hash\": Codec.digest(host.race.racing_line_profile),\n\t\t\t\t\"hashes\": Array(session.hashes)\n\t\t\t}))\n\t\t\tquit(0)\n\t\t\treturn\n"
+          with dst.open("x") as out:
+              out.write(source.replace(anchor,probe+anchor))
+          PY
+          script="$RUNNER_TEMP/probe_121.gd"
+          sha256sum "$script"
+          timeout 30s godot --headless --path . --check-only --script "$script" > "$RUNNER_TEMP/probe121-parse.log" 2>&1 || { cat "$RUNNER_TEMP/probe121-parse.log"; exit 1; }
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:)' "$RUNNER_TEMP/probe121-parse.log"; then cat "$RUNNER_TEMP/probe121-parse.log"; exit 1; fi
+          export APEX_FULL_RACE_MODE=headless APEX_FULL_RACE_APPROVED=1
+          timeout --kill-after=5s 90s godot --headless --path . --script "$script" > "$RUNNER_TEMP/probe121.log" 2>&1 || { cat "$RUNNER_TEMP/probe121.log"; exit 1; }
+          cat "$RUNNER_TEMP/probe121.log"
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:|APEX_FULL_RACE_BLOCKED)' "$RUNNER_TEMP/probe121.log"; then exit 1; fi
+          python3 - <<'PY'
+          import json, os, pathlib, re
+          log=pathlib.Path(os.environ["RUNNER_TEMP"])/"probe121.log"
+          marker="APEX_PROBE_121 "
+          rows=[json.loads(line[len(marker):]) for line in log.read_text().splitlines() if line.startswith(marker)]
+          assert len(rows)==1
+          row=rows[0]
+          assert 144<=row["ticks"]<=159 and len(row["hashes"])==row["ticks"]
+          assert abs(row["clock"]-0.2*row["ticks"])<1e-8
+          assert all(re.fullmatch(r"[0-9a-f]{64}",h) for h in [row["racing_line_hash"],*row["hashes"]])
+          assert row["initial_hash"]=="8b732a9c1888acba2f49dffdadf8a493832c35148f0afc6cfadb36dc17a91bff"
+          assert row["command_hash"]=="468c369cfc29fc47c9a3bba8dc8df17bb14d02b1e465f2c67cf35d54cc7abe90"
+          assert not list(pathlib.Path(os.environ["XDG_DATA_HOME"]).rglob("apex_full_race_monza.json"))
+          print("APEX_PROBE_121_OBSERVED",json.dumps({"ticks":row["ticks"],"profile":row["racing_line_hash"],"tick120":row["hashes"][119],"tick121":row["hashes"][120],"full_race":False}))
+          PY
+          git diff --exit-code HEAD --
+          test -z "$(git status --porcelain --untracked-files=no)"
       - name: Prepare explicit rootless Mesa Vulkan runtime
         shell: bash
         run: bash "$GITHUB_WORKSPACE/hub/tools/prepare_ci_lavapipe.sh"
