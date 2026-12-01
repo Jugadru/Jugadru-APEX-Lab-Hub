@@ -112,6 +112,12 @@ jobs:
           c=g.propose_ci(46045078465,"0b145f971b29fd78f0748e1a1fe5fc4a14a7a346","main")
           g.approve(c["id"],c["plan_sha256"],"Read only hosted CI proof")
           receipt=g.run(c["id"],c["plan_sha256"],[])
+          if receipt["state"]!="PASS":
+              # Do not print unrestricted exception text or credentials.
+              import re
+              reason=receipt.get("reason","")
+              safe=reason if re.fullmatch(r"ValueError: (GitHub API HTTP [0-9]{3}|GitHub API unavailable|CI run identity mismatch|CI job identity mismatch|Incomplete job listing|Required CI job missing or ambiguous|Invalid CI attempt|Missing CI steps|Ambiguous required step|CI API response too large|APEX_CI_READ_TOKEN required)",reason) else "unclassified receipt failure"
+              print("APEX_HISTORICAL_RECEIPT_BLOCKED",receipt["state"],safe)
           assert receipt["state"]=="PASS"
           assert Gateway(root/"gateway-state").get(p["id"])==result
           (root/"hub-smoke/gateway.json").write_text(json.dumps({"dag":result,"ci":receipt,"history":g.history(p["id"])},indent=2))
@@ -408,7 +414,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: Jugadru/APEX-Simulation
-          ref: 9869ca56399803bf062a5b19940d9968091e7535
+          ref: e15efce341fb417a499a97a4d7eba77891f6f152
           path: race-game
           persist-credentials: false
       - name: Prepare reviewed Godot runtime
@@ -421,7 +427,8 @@ jobs:
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/race-game"
-          test "$(git rev-parse HEAD)" = 9869ca56399803bf062a5b19940d9968091e7535
+          test "$(git rev-parse HEAD)" = e15efce341fb417a499a97a4d7eba77891f6f152
+          grep -Fx 'config/version="0.7.3.1"' project.godot
           test -z "$(git status --porcelain --untracked-files=no)"
           script=tests/apex_hub_full_race.gd
           test ! -e "$script"
@@ -468,7 +475,8 @@ jobs:
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/race-game"
-          test "$(git rev-parse HEAD)" = 9869ca56399803bf062a5b19940d9968091e7535
+          test "$(git rev-parse HEAD)" = e15efce341fb417a499a97a4d7eba77891f6f152
+          grep -Fx 'config/version="0.7.3.1"' project.godot
           export XDG_DATA_HOME="$RUNNER_TEMP/full-race-render-data"
           export XDG_CONFIG_HOME="$RUNNER_TEMP/full-race-render-config"
           export XDG_CACHE_HOME="$RUNNER_TEMP/full-race-render-cache"

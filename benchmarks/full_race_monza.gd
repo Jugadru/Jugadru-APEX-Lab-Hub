@@ -1,5 +1,5 @@
 extends SceneTree
-# External candidate harness for a disposable checkout of game SHA 9869ca56399803bf062a5b19940d9968091e7535.
+# External candidate harness for a disposable checkout of game SHA e15efce341fb417a499a97a4d7eba77891f6f152.
 # Drive the actual main scene, never call RaceEngine.step or replace its scheduler.
 const Fixture = preload("res://tests/motion_fixture_09173.gd")
 const Codec = preload("res://scripts/core/race_state_codec_0660.gd")

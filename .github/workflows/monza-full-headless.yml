@@ -1,4 +1,4 @@
-name: Explicit Monza full headless evidence
+name: Explicit Monza v0.7.3.1 full headless evidence
 # One targeted hosted experiment, not a permanent full-race check on every push.
 on:
   push:
@@ -6,6 +6,7 @@ on:
     paths: ['.github/workflows/monza-full-headless.yml']
 permissions:
   contents: read
+  actions: read
 jobs:
   full-distance-headless:
     if: github.repository == 'Jugadru/Jugadru-APEX-Lab-Hub'
@@ -20,19 +21,50 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: Jugadru/APEX-Simulation
-          ref: 9869ca56399803bf062a5b19940d9968091e7535
+          ref: e15efce341fb417a499a97a4d7eba77891f6f152
           path: race-game
           persist-credentials: false
       - uses: chickensoft-games/setup-godot@ac93246ea68518a384c1c280a496e5989341f2f6
         with:
           version: '4.7.2'
           use-dotnet: false
+      - name: Retrieve and verify original public sporting baseline
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/monza-original-reference.zip"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --connect-timeout 15 --max-time 60 --max-filesize 878038 --retry 0 \
+            --header "Authorization: Bearer $GH_TOKEN" \
+            --header "Accept: application/vnd.github+json" --output "$archive" \
+            https://api.github.com/repos/Jugadru/Jugadru-APEX-Lab-Hub/actions/artifacts/15435210772/zip
+          test "$(stat -c %s "$archive")" = 878038
+          printf '%s  %s\n' '079a9c43ae43c02d543668e6730fd0fca2a0a0a5fb03082a7e307dd1bb2e4ee9' "$archive" | sha256sum --check
+          cd "$GITHUB_WORKSPACE/hub"
+          python3 -B - <<'PY'
+          import os,pathlib,zipfile
+          from hub import full_race_review as r,full_race_baseline as b
+          temp=pathlib.Path(os.environ["RUNNER_TEMP"])
+          with zipfile.ZipFile(temp/"monza-original-reference.zip") as z:
+              entries=z.infolist()
+              assert len(entries)==1 and entries[0].filename=="trace.json" and not entries[0].is_dir()
+              assert 0<entries[0].file_size<=r.MAX_BYTES and not entries[0].flag_bits & 1
+              with z.open(entries[0]) as stream:raw=stream.read(r.MAX_BYTES+1)
+          assert len(raw)==entries[0].file_size
+          p=temp/"monza-original-trace.json"
+          with p.open("xb") as stream:stream.write(raw)
+          trace,_=r.load(p)
+          print("APEX_ORIGINAL_REFERENCE_VERIFIED",b.validate_baseline(trace))
+          PY
       - name: Run full native headless UI workload, without changing game scheduler
         shell: bash
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/race-game"
-          test "$(git rev-parse HEAD)" = 9869ca56399803bf062a5b19940d9968091e7535
+          test "$(git rev-parse HEAD)" = e15efce341fb417a499a97a4d7eba77891f6f152
+          grep -Fx 'config/version="0.7.3.1"' project.godot
           test -z "$(git status --porcelain --untracked-files=no)"
           test "$(git -C "$GITHUB_WORKSPACE/hub" rev-parse HEAD)" = "$GITHUB_SHA"
           script=tests/apex_hub_full_race.gd
@@ -91,21 +123,37 @@ jobs:
           # Public fixture only: retain the sporting trace and sanitized summaries,
           # never publish raw process receipt, PID, uptime or private operator data.
           out={k:row[k] for k in ("schema","mode","track","laps","seed","fixture","speed_requested","finished","ticks","initial_hash","command_hash","last_hash","final_state_hash","hashes","elapsed_usec")}
-          out.update(game_sha="9869ca56399803bf062a5b19940d9968091e7535",hub_sha=os.environ["GITHUB_SHA"],
+          out.update(game_sha="e15efce341fb417a499a97a4d7eba77891f6f152",hub_sha=os.environ["GITHUB_SHA"],
               harness_sha256=o.digest(pathlib.Path("benchmarks/full_race_monza.gd")),
               godot_sha256=o.digest(pathlib.Path(shutil.which("godot")).resolve()),
               raw_receipt_sha256=sha,finish=finish,short_prefix="PASS",
               memory_observation=telemetry,physical_gpu="NOT_RUN",full_render="NOT_RUN")
+          from hub import full_race_baseline as b
+          original,_=r.load(temp/"monza-original-trace.json")
+          b.validate_baseline(original)
+          same,first=r.compare_trace(original,row)
+          out.update(release_tag="v0.7.3.1",historical_reference_report_sha256=b.REPORT_SHA256,
+              historical_trace_comparison="PASS" if same else "FAIL",first_divergent_tick=first)
           out["report_sha256"]=g.sha_json(out)
           dest=temp/"monza-public-sporting-trace";dest.mkdir()
           (dest/"trace.json").write_text(json.dumps(out,indent=2))
           summary={k:v for k,v in out.items() if k!="hashes"}
-          print("APEX_FULL_MONZA_HEADLESS_PASS",json.dumps(summary,sort_keys=True))
+          print("APEX_FULL_MONZA_0731_RECORDED",json.dumps(summary,sort_keys=True))
           PY
       - name: Retain public fixture sporting trace only
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: monza-headless-public-sporting-trace
+          name: monza-0731-headless-public-sporting-trace
           path: ${{ runner.temp }}/monza-public-sporting-trace/trace.json
-          retention-days: 7
+          retention-days: 90
           if-no-files-found: error
+      - name: Require full sporting equivalence with the preserved baseline
+        shell: bash
+        run: |
+          python3 -B - <<'PY'
+          import json,os,pathlib
+          p=pathlib.Path(os.environ["RUNNER_TEMP"])/"monza-public-sporting-trace/trace.json"
+          row=json.loads(p.read_text())
+          assert row["historical_trace_comparison"]=="PASS",row["first_divergent_tick"]
+          print("APEX_FULL_MONZA_0731_EQUIVALENCE_PASS",row["ticks"],row["last_hash"])
+          PY

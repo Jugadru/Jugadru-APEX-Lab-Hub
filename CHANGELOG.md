@@ -49,6 +49,8 @@
 
 - Record failure-only native presentation guard diagnostics without changing the race or weakening the existing guard.
 
+- Pin the next Monza reference to official playable v0.7.3.1, preserve the historical trace and require full sporting equivalence; retain safe receipt failure diagnostics.
+
 ## 3.2.5 — Hardware benchmark suite (3.2.0–3.2.5)
 
 - 3.2.0: Linux hardware baseline, CPU affinity/RAM/cgroup/NVIDIA observation.
