@@ -167,6 +167,22 @@ func run() -> void:
 			fail("bounded window or replay failure")
 			return
 		if host.replay_session != session or host.render_mode != 1 or not host.world_container.is_visible_in_tree() or host.sim_speed != 32.0 or not host.game_root.visible:
+			# Preserve all five original guards; record the first failing state only.
+			printerr("APEX_FULL_RACE_PRESENTATION_DIAGNOSTIC ",JSON.stringify({
+				"expected_tick":session.tick,"elapsed_usec":Time.get_ticks_usec()-start,
+				"same_session":host.replay_session==session,
+				"session_tick":host.replay_session.tick if host.replay_session!=null else -1,
+				"render_mode":host.render_mode,"visual_setting":host.visual_setting,
+				"world_visible":host.world_container.is_visible_in_tree(),
+				"world_local_visible":host.world_container.visible,
+				"sim_speed":host.sim_speed,"game_visible":host.game_root.visible,
+				"game_visible_in_tree":host.game_root.is_visible_in_tree(),
+				"visual_picker":host.visual_picker.selected if host.visual_picker!=null else -1,
+				"speed_picker":host.speed_picker.selected if host.speed_picker!=null else -1,
+				"viewport":[root.size.x,root.size.y],"window_focused":root.has_focus(),
+				"running":host.race.running,"finished":host.race.finished,
+				"draw_intervals":frame_rows.size(),"sync_checked":sync_checked,
+				"sync_mismatches":sync_mismatches}))
 			fail("presentation or session changed")
 			return
 		if not host.race.running and not host.race.finished:

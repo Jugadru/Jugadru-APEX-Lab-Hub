@@ -47,6 +47,8 @@
 
 - Verify and retain the existing public Monza sporting archive with exact ZIP and report digests, without rerunning the race.
 
+- Record failure-only native presentation guard diagnostics without changing the race or weakening the existing guard.
+
 ## 3.2.5 — Hardware benchmark suite (3.2.0–3.2.5)
 
 - 3.2.0: Linux hardware baseline, CPU affinity/RAM/cgroup/NVIDIA observation.
