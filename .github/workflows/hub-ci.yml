@@ -480,6 +480,8 @@ jobs:
           export XDG_CONFIG_HOME="$RUNNER_TEMP/probe121-config"
           export XDG_CACHE_HOME="$RUNNER_TEMP/probe121-cache"
           mkdir -m 700 "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
+          mkdir -m 700 "$RUNNER_TEMP/probe121-public"
+          export APEX_PROBE_PROFILE="$RUNNER_TEMP/probe121-public/profile.bin"
           godot --version | grep -F '4.7.2.stable.official.ed1daf0bf'
           sha256sum "$(readlink -f "$(command -v godot)")"
           python3 - <<'PY'
@@ -491,6 +493,10 @@ jobs:
           assert source.count(anchor)==1
           probe="\n\t\tif session.tick >= 144:\n\t\t\thost.set_process(false)\n\t\t\tactive = false\n\t\t\tprint(\"APEX_PROBE_121 \", JSON.stringify({\n\t\t\t\t\"ticks\": session.tick,\n\t\t\t\t\"initial_hash\": initial_hash,\n\t\t\t\t\"command_hash\": command_hash,\n\t\t\t\t\"clock\": host.race.clock,\n\t\t\t\t\"racing_line_hash\": Codec.digest(host.race.racing_line_profile),\n\t\t\t\t\"hashes\": Array(session.hashes)\n\t\t\t}))\n\t\t\tquit(0)\n\t\t\treturn\n"
           with dst.open("x") as out:
+              profile_anchor="\tvar initial_hash: String = Codec.sporting_hash(host.race,session.policy)\n"
+              profile_export="\tvar profile_path := OS.get_environment(\"APEX_PROBE_PROFILE\")\n\tif profile_path.is_empty() or FileAccess.file_exists(profile_path):\n\t\tfail(\"profile export path unavailable\")\n\t\treturn\n\tvar profile_bytes := var_to_bytes(host.race.racing_line_profile)\n\tif profile_bytes.is_empty() or profile_bytes.size() > 65536:\n\t\tfail(\"profile export bounds\")\n\t\treturn\n\tvar profile_file := FileAccess.open(profile_path, FileAccess.WRITE)\n\tif profile_file == null:\n\t\tfail(\"profile export open failed\")\n\t\treturn\n\tprofile_file.store_buffer(profile_bytes)\n\tprofile_file.close()\n"
+              assert source.count(profile_anchor)==1
+              source=source.replace(profile_anchor,profile_export+profile_anchor)
               out.write(source.replace(anchor,probe+anchor))
           PY
           script="$RUNNER_TEMP/probe_121.gd"
@@ -502,7 +508,7 @@ jobs:
           cat "$RUNNER_TEMP/probe121.log"
           if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:|APEX_FULL_RACE_BLOCKED)' "$RUNNER_TEMP/probe121.log"; then exit 1; fi
           python3 - <<'PY'
-          import json, os, pathlib, re
+          import hashlib, json, os, pathlib, re
           log=pathlib.Path(os.environ["RUNNER_TEMP"])/"probe121.log"
           marker="APEX_PROBE_121 "
           rows=[json.loads(line[len(marker):]) for line in log.read_text().splitlines() if line.startswith(marker)]
@@ -514,10 +520,30 @@ jobs:
           assert row["initial_hash"]=="8b732a9c1888acba2f49dffdadf8a493832c35148f0afc6cfadb36dc17a91bff"
           assert row["command_hash"]=="468c369cfc29fc47c9a3bba8dc8df17bb14d02b1e465f2c67cf35d54cc7abe90"
           assert not list(pathlib.Path(os.environ["XDG_DATA_HOME"]).rglob("apex_full_race_monza.json"))
+          profile=pathlib.Path(os.environ["APEX_PROBE_PROFILE"])
+          raw=profile.read_bytes()
+          assert 0<len(raw)<=65536
+          digest=hashlib.sha256(raw).hexdigest()
+          assert digest==row["racing_line_hash"]=="19973693316d3a3f131efcb3ca57cd46ec6b68d9dfb616a3245572c45c969429"
+          assert row["hashes"][119]=="97e1c27b8ed69d4ea47aa85a16e3701114c51105e18ccc18c0dca77493540c35"
+          assert row["hashes"][120]=="1e7bbac30e8d5ea5da5b038c936412383a5c49a02f6bdfa030f93de31a68d495"
+          assert row["hashes"][143]=="26ad02b88f95653d7b2dcc36cd74346f784c015a99688234f868b5e40d9062b3"
+          metadata={"schema":1,"game_sha":"e15efce341fb417a499a97a4d7eba77891f6f152","track":"ITA","seed":660,"fixture":"stock_ui_v1","profile_sha256":digest,"profile_bytes":len(raw),"ticks":row["ticks"],"hashes":row["hashes"],"initial_hash":row["initial_hash"],"command_hash":row["command_hash"],"full_race":False}
+          with (profile.parent/"probe.json").open("x") as out:
+              json.dump(metadata,out,indent=2)
+          print("APEX_PROBE_PROFILE_EXPORT_PASS",digest,len(raw))
           print("APEX_PROBE_121_OBSERVED",json.dumps({"ticks":row["ticks"],"profile":row["racing_line_hash"],"tick120":row["hashes"][119],"tick121":row["hashes"][120],"full_race":False}))
           PY
           git diff --exit-code HEAD --
           test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Retain verified public Monza geometry diagnostic
+        if: github.head_ref == 'feature/hardware-benchmark-suite-3-2-5' || github.ref == 'refs/heads/feature/hardware-benchmark-suite-3-2-5'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: monza-probe121-hosted-profile
+          path: ${{ runner.temp }}/probe121-public/
+          retention-days: 7
+          if-no-files-found: error
       - name: Prepare explicit rootless Mesa Vulkan runtime
         shell: bash
         run: bash "$GITHUB_WORKSPACE/hub/tools/prepare_ci_lavapipe.sh"
