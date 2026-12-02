@@ -1,4 +1,4 @@
-name: APEX position history segmented encoding 047
+name: APEX position history storage and replay 047
 on:
   push:
     branches: ['experiment/telemetry-attribution-047']
@@ -18,21 +18,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: Jugadru/APEX-Simulation
-          ref: e15efce341fb417a499a97a4d7eba77891f6f152
+          ref: d89cf6efad5436d3a2f306bb4aef474fd5fad303
           path: race-game
           persist-credentials: false
       - uses: chickensoft-games/setup-godot@ac93246ea68518a384c1c280a496e5989341f2f6
         with:
           version: '4.7.2'
           use-dotnet: false
-      - name: Exact public baseline and immutable position segment experiment
+      - name: Exercise real retained segmented checkpoints and legacy archive roundtrip
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/race-game"
-          test "$(git rev-parse HEAD)" = e15efce341fb417a499a97a4d7eba77891f6f152
+          test "$(git rev-parse HEAD)" = d89cf6efad5436d3a2f306bb4aef474fd5fad303
           test -z "$(git status --porcelain --untracked-files=no)"
           godot --version | grep -F '4.7.2.stable.official.ed1daf0bf'
           export XDG_DATA_HOME="$RUNNER_TEMP/history-data" XDG_CONFIG_HOME="$RUNNER_TEMP/history-config" XDG_CACHE_HOME="$RUNNER_TEMP/history-cache"
@@ -43,28 +43,23 @@ jobs:
           unset GH_TOKEN
           src=scripts/core/race_replay_0660.gd
           cp "$src" "$RUNNER_TEMP/history-original.gd"
-          telemetry=scripts/apex_telemetry.gd
-          cp "$telemetry" "$RUNNER_TEMP/telemetry-original.gd"
-          trap 'cp "$RUNNER_TEMP/history-original.gd" "$src"; cp "$RUNNER_TEMP/telemetry-original.gd" "$telemetry"' EXIT
+          trap 'cp "$RUNNER_TEMP/history-original.gd" "$src"' EXIT
           python3 - <<'PY'
           import os,pathlib
-          telemetry=pathlib.Path("scripts/apex_telemetry.gd")
-          ts=telemetry.read_text()
-          ta="\t\twhile _next_snapshot_at <= now + 0.000001:\n"
-          assert ts.count(ta)==1
-          telemetry.write_text(ts.replace(ta,"\t\t\tvar frozen_row: Dictionary = position_history[-1]\n\t\t\tfor field in frozen_row:\n\t\t\t\tif typeof(field) != TYPE_STRING or typeof(frozen_row[field]) not in [TYPE_NIL,TYPE_BOOL,TYPE_INT,TYPE_FLOAT,TYPE_STRING,TYPE_STRING_NAME]:\n\t\t\t\t\tpush_error(\"APEX unsupported mutable position value\")\n\t\t\t\t\treturn\n\t\t\tvar before_freeze: PackedByteArray = var_to_bytes(frozen_row)\n\t\t\tfrozen_row.make_read_only()\n\t\t\tif var_to_bytes(frozen_row)!=before_freeze:\n\t\t\t\tpush_error(\"APEX freeze altered bytes\")\n\t\t\t\treturn\n"+ta))
           p=pathlib.Path("scripts/core/race_replay_0660.gd")
           s=p.read_text()
-          a="\t\t\tcheckpoints.append(_packed_checkpoint(checkpoint()))\n"
+          a="\t\t\tcheckpoints.append(_pack_live_checkpoint())\n"
           b="\nfunc racecraft_report() -> Dictionary:\n"
-          assert s.count(a)==s.count(b)==1
-          s=s.replace(a,a+"\t\t\tif not _probe_history_attribution():\n\t\t\t\tpush_error(\"APEX history attribution failed\")\n\t\t\t\treturn false\n")
-          p.write_text(s.replace(b,"\n# Disposable experiment, not archived fields.\nvar _probe_rows: Array[Dictionary] = []\nvar _probe_chunks: Array[Dictionary] = []\nvar _probe_chunk_bytes: int = 0\n\nfunc _probe_prefix_same(values: Array, previous: Array) -> bool:\n\tif values.size()<previous.size():\n\t\treturn false\n\tfor i in range(previous.size()):\n\t\tif not values[i].is_read_only() or not is_same(values[i],previous[i]):\n\t\t\treturn false\n\treturn true\n\nfunc _probe_borrowed_state() -> Dictionary:\n\tvar state: Dictionary = {\"schema\":Codec.SCHEMA,\"engine\":Codec.fields(race,Codec.EXCLUDED,false),\"rng\":{\"seed\":race.rng.seed,\"state\":race.rng.state}}\n\tfor child in Codec.CHILDREN:\n\t\tstate[child]=Codec.fields(race.get(child),[],false)\n\treturn state\n\nfunc _probe_history_attribution() -> bool:\n\tvar values: Array = race.telemetry.position_history\n\tif not values.is_typed() or values.get_typed_builtin()!=TYPE_DICTIONARY or values.size()>20000:\n\t\treturn false\n\tvar t: int = Time.get_ticks_usec()\n\tvar full_raw: PackedByteArray = var_to_bytes(_probe_borrowed_state())\n\tvar full_packed: PackedByteArray = full_raw.compress(CHECKPOINT_CODEC)\n\tvar control_us: int = Time.get_ticks_usec()-t\n\tif full_packed.is_empty():\n\t\treturn false\n\tt=Time.get_ticks_usec()\n\tvar old_count: int = _probe_rows.size()\n\tif not _probe_prefix_same(values,_probe_rows):\n\t\treturn false\n\tfor i in range(old_count,values.size()):\n\t\tif not values[i].is_read_only():\n\t\t\treturn false\n\tvar guard_us: int = Time.get_ticks_usec()-t\n\tt=Time.get_ticks_usec()\n\tvar tail: Array = values.slice(old_count)\n\tvar tail_raw: PackedByteArray = var_to_bytes(tail)\n\tvar tail_packed: PackedByteArray = tail_raw.compress(CHECKPOINT_CODEC)\n\tif tail_packed.is_empty():\n\t\treturn false\n\t_probe_chunks.append({\"count\":tail.size(),\"raw_size\":tail_raw.size(),\"packed\":tail_packed})\n\t_probe_rows.append_array(tail)\n\t_probe_chunk_bytes+=tail_packed.size()\n\tvar append_us: int = Time.get_ticks_usec()-t\n\tt=Time.get_ticks_usec()\n\tvar dynamic: Dictionary = _probe_borrowed_state()\n\tdynamic.telemetry.position_history=values.slice(0,0)\n\tvar dynamic_raw: PackedByteArray = var_to_bytes(dynamic)\n\tvar dynamic_packed: PackedByteArray = dynamic_raw.compress(CHECKPOINT_CODEC)\n\tvar dynamic_us: int = Time.get_ticks_usec()-t\n\tif dynamic_packed.is_empty():\n\t\treturn false\n\tt=Time.get_ticks_usec()\n\tvar recovered: Variant = bytes_to_var(dynamic_packed.decompress(dynamic_raw.size(),CHECKPOINT_CODEC))\n\tif not recovered is Dictionary:\n\t\treturn false\n\tvar history: Array = recovered.telemetry.position_history\n\tfor chunk in _probe_chunks:\n\t\tvar chunk_raw: PackedByteArray = chunk.packed.decompress(int(chunk.raw_size),CHECKPOINT_CODEC)\n\t\tvar decoded: Variant = bytes_to_var(chunk_raw)\n\t\tif not decoded is Array or decoded.size()!=int(chunk.count):\n\t\t\treturn false\n\t\thistory.append_array(decoded)\n\tvar restore_us: int = Time.get_ticks_usec()-t\n\tt=Time.get_ticks_usec()\n\tvar restored_raw: PackedByteArray = var_to_bytes(recovered)\n\tvar verify_us: int = Time.get_ticks_usec()-t\n\tif restored_raw!=full_raw or restored_raw!=var_to_bytes(_checkpoint_state(checkpoints[-1])):\n\t\treturn false\n\tvar replaced: Array = values.duplicate()\n\tif replaced.is_empty():\n\t\treturn false\n\tvar alternate: Dictionary = replaced[0].duplicate(true)\n\talternate.make_read_only()\n\treplaced[0]=alternate\n\tif _probe_prefix_same(replaced,_probe_rows) or _probe_prefix_same(values.slice(0,values.size()-1),_probe_rows):\n\t\treturn false\n\tprint(\"APEX_POSITION_SEGMENT \",JSON.stringify({\"tick\":tick,\"rows\":values.size(),\"new_rows\":tail.size(),\"control_us\":control_us,\"guard_us\":guard_us,\"append_us\":append_us,\"dynamic_us\":dynamic_us,\"candidate_us\":guard_us+append_us+dynamic_us,\"restore_us\":restore_us,\"verify_us\":verify_us,\"full_raw_bytes\":full_raw.size(),\"full_packed_bytes\":full_packed.size(),\"dynamic_packed_bytes\":dynamic_packed.size(),\"new_segment_bytes\":tail_packed.size(),\"all_segment_bytes\":_probe_chunk_bytes,\"byte_equal\":true,\"negative_controls\":true}))\n\treturn true\n"+b))
+          c="func _checkpoint_state(cp: Dictionary) -> Dictionary:\n"
+          assert s.count(a)==s.count(b)==s.count(c)==1
+          s=s.replace(a,"\t\t\tvar segmented: Dictionary = _probe_pack()\n\t\t\tif segmented.is_empty():\n\t\t\t\tpush_error(\"APEX segmented checkpoint equivalence failed\")\n\t\t\t\treturn false\n\t\t\tcheckpoints.append(segmented)\n")
+          s=s.replace(c,c+"\tif cp.has(\"probe_position_chunks\"):\n\t\treturn _probe_decode(cp)\n")
+          p.write_text(s.replace(b,"\n# Disposable experimental storage; legacy archive remains unchanged.\nvar _probe_rows: Array[Dictionary] = []\nvar _probe_chunks: Array[Dictionary] = []\nvar _probe_expected: Dictionary = {}\nvar _probe_control_bytes: Dictionary = {}\n\nfunc _probe_decode(cp: Dictionary) -> Dictionary:\n\tvar chunks: Variant = cp.get(\"probe_position_chunks\")\n\tif not chunks is Array or chunks.is_empty() or chunks.size()>128:\n\t\treturn {}\n\tvar n: int = int(cp.get(\"state_bytes\",0))\n\tif n<=0 or n>MAX_STATE_BYTES or not cp.get(\"packed_state\") is PackedByteArray:\n\t\treturn {}\n\tvar raw: PackedByteArray = cp.packed_state.decompress(n,CHECKPOINT_CODEC)\n\tif raw.size()!=n:\n\t\treturn {}\n\tvar state: Variant = bytes_to_var(raw)\n\tif not state is Dictionary or not state.get(\"telemetry\") is Dictionary:\n\t\treturn {}\n\tvar history: Variant = state.telemetry.get(\"position_history\")\n\tif not history is Array or not history.is_typed() or history.get_typed_builtin()!=TYPE_DICTIONARY or not history.is_empty():\n\t\treturn {}\n\tvar count: int = 0\n\tfor chunk in chunks:\n\t\tif not chunk is Dictionary or not chunk.get(\"packed\") is PackedByteArray:\n\t\t\treturn {}\n\t\tvar size: int = int(chunk.get(\"raw_size\",0))\n\t\tvar rows: int = int(chunk.get(\"count\",-1))\n\t\tif size<=0 or size>MAX_STATE_BYTES-n or rows<0 or rows>20000-count:\n\t\t\treturn {}\n\t\tn+=size\n\t\tvar chunk_raw: PackedByteArray = chunk.packed.decompress(size,CHECKPOINT_CODEC)\n\t\tif chunk_raw.size()!=size:\n\t\t\treturn {}\n\t\tvar decoded: Variant = bytes_to_var(chunk_raw)\n\t\tif not decoded is Array or not decoded.is_typed() or decoded.get_typed_builtin()!=TYPE_DICTIONARY or decoded.size()!=rows:\n\t\t\treturn {}\n\t\thistory.append_array(decoded)\n\t\tcount+=rows\n\tif count!=int(cp.get(\"probe_position_count\",-1)):\n\t\treturn {}\n\treturn state\n\nfunc _probe_pack() -> Dictionary:\n\tvar t: int = Time.get_ticks_usec()\n\tvar control: Dictionary = _pack_live_checkpoint()\n\tvar control_us: int = Time.get_ticks_usec()-t\n\tif not control.has(\"packed_state\"):\n\t\treturn {}\n\tt=Time.get_ticks_usec()\n\tvar values: Array = race.telemetry.position_history\n\tvar old: int = _probe_rows.size()\n\tif values.size()<old or values.size()>20000 or _probe_chunks.size()>=128:\n\t\treturn {}\n\tfor i in range(old):\n\t\tif not values[i].is_read_only() or not is_same(values[i],_probe_rows[i]):\n\t\t\treturn {}\n\tfor i in range(old,values.size()):\n\t\tvar row: Dictionary = values[i]\n\t\tfor field in row:\n\t\t\tif typeof(field)!=TYPE_STRING or typeof(row[field]) not in [TYPE_NIL,TYPE_BOOL,TYPE_INT,TYPE_FLOAT,TYPE_STRING,TYPE_STRING_NAME]:\n\t\t\t\treturn {}\n\t\trow.make_read_only()\n\tvar freeze_guard_us: int = Time.get_ticks_usec()-t\n\tt=Time.get_ticks_usec()\n\tvar tail: Array = values.slice(old)\n\tvar tail_raw: PackedByteArray = var_to_bytes(tail)\n\tvar tail_packed: PackedByteArray = tail_raw.compress(CHECKPOINT_CODEC)\n\tif tail_packed.is_empty():\n\t\treturn {}\n\t_probe_chunks.append({\"count\":tail.size(),\"raw_size\":tail_raw.size(),\"packed\":tail_packed})\n\t_probe_rows.append_array(tail)\n\tvar append_us: int = Time.get_ticks_usec()-t\n\tt=Time.get_ticks_usec()\n\tvar dynamic: Dictionary = {\"schema\":Codec.SCHEMA,\"engine\":Codec.fields(race,Codec.EXCLUDED,false),\"rng\":{\"seed\":race.rng.seed,\"state\":race.rng.state}}\n\tfor child in Codec.CHILDREN:\n\t\tdynamic[child]=Codec.fields(race.get(child),[],false)\n\tdynamic.telemetry.position_history=values.slice(0,0)\n\tvar raw: PackedByteArray = var_to_bytes(dynamic)\n\tvar packed: PackedByteArray = raw.compress(CHECKPOINT_CODEC)\n\tif packed.is_empty():\n\t\treturn {}\n\tvar cp: Dictionary = {\"tick\":tick,\"cursor\":cursor,\"state_bytes\":raw.size(),\"packed_state\":packed,\"policy\":policy.duplicate(true),\"probe_position_count\":values.size(),\"probe_position_chunks\":_probe_chunks.duplicate()}\n\tvar dynamic_us: int = Time.get_ticks_usec()-t\n\tt=Time.get_ticks_usec()\n\tvar restored: Dictionary = _checkpoint_state(cp)\n\tvar restore_us: int = Time.get_ticks_usec()-t\n\tvar reference: Dictionary = _checkpoint_state(control)\n\tif restored.is_empty() or var_to_bytes(restored)!=var_to_bytes(reference) or var_to_bytes(cp.policy)!=var_to_bytes(control.policy):\n\t\treturn {}\n\t_probe_expected[tick]=Codec.digest(reference)\n\t_probe_control_bytes[tick]=control.packed_state.size()\n\tvar bad: Dictionary = cp.duplicate(true)\n\tbad.probe_position_chunks[0].raw_size=0\n\tif not _checkpoint_state(bad).is_empty():\n\t\treturn {}\n\tbad=cp.duplicate(true)\n\tbad.probe_position_count+=1\n\tif not _checkpoint_state(bad).is_empty():\n\t\treturn {}\n\tprint(\"APEX_POSITION_SEGMENT \",JSON.stringify({\"tick\":tick,\"rows\":values.size(),\"new_rows\":tail.size(),\"control_us\":control_us,\"freeze_guard_us\":freeze_guard_us,\"append_us\":append_us,\"dynamic_us\":dynamic_us,\"candidate_us\":freeze_guard_us+append_us+dynamic_us,\"restore_us\":restore_us,\"full_packed_bytes\":control.packed_state.size(),\"dynamic_packed_bytes\":packed.size(),\"new_segment_bytes\":tail_packed.size(),\"byte_equal\":true,\"negative_controls\":true}))\n\treturn cp\n"+b))
           h=(pathlib.Path(os.environ["GITHUB_WORKSPACE"])/"hub/benchmarks/full_race_monza.gd").read_text()
-          c="\t\tif smoke:\n"
-          assert h.count(c)==1
+          anchor="\t\tif smoke:\n"
+          assert h.count(anchor)==1
           with (pathlib.Path(os.environ["RUNNER_TEMP"])/"history3000.gd").open("x") as out:
-              out.write(h.replace(c,"\t\tif session.tick >= 3000:\n\t\t\thost.set_process(false)\n\t\t\tactive=false\n\t\t\tif session.hashes.size()!=session.tick or session.cursor!=2:\n\t\t\t\tfail(\"trace coverage\")\n\t\t\t\treturn\n\t\t\tvar anchors: Array=[]\n\t\t\tfor cp in session.checkpoints:\n\t\t\t\tanchors.append(int(cp.tick))\n\t\t\tprint(\"APEX_HISTORY_TRACE \",JSON.stringify({\"ticks\":session.tick,\"initial_hash\":initial_hash,\"command_hash\":command_hash,\"hashes\":Array(session.hashes),\"anchors\":anchors,\"full_race\":false}))\n\t\t\tquit(0)\n\t\t\treturn\n"+c))
+              out.write(h.replace(anchor,"\t\tif session.tick >= 3000:\n\t\t\thost.set_process(false)\n\t\t\tactive=false\n\t\t\tif session.hashes.size()!=session.tick or session.cursor!=2:\n\t\t\t\tfail(\"trace coverage\")\n\t\t\t\treturn\n\t\t\tvar anchors: Array=[]\n\t\t\tvar exported: Dictionary=session.export_data()\n\t\t\tif exported.is_empty() or exported.checkpoints.size()!=9:\n\t\t\t\tfail(\"legacy export\")\n\t\t\t\treturn\n\t\t\tvar control_bytes: int=0\n\t\t\tvar dynamic_bytes: int=0\n\t\t\tvar segment_bytes: int=0\n\t\t\tfor segment in session._probe_chunks:\n\t\t\t\tsegment_bytes+=segment.packed.size()\n\t\t\tfor i in range(session.checkpoints.size()):\n\t\t\t\tvar cp: Dictionary=session.checkpoints[i]\n\t\t\t\tanchors.append(int(cp.tick))\n\t\t\t\tvar legacy: Dictionary=exported.checkpoints[i]\n\t\t\t\tif cp.tick!=legacy.tick or cp.cursor!=legacy.cursor or var_to_bytes(cp.policy)!=var_to_bytes(legacy.policy):\n\t\t\t\t\tfail(\"archive metadata\")\n\t\t\t\t\treturn\n\t\t\t\tif cp.tick>0:\n\t\t\t\t\tif legacy.has(\"probe_position_chunks\") or Codec.digest(legacy.state)!=session._probe_expected[cp.tick]:\n\t\t\t\t\t\tfail(\"retained checkpoint equivalence\")\n\t\t\t\t\t\treturn\n\t\t\t\t\tcontrol_bytes+=session._probe_control_bytes[cp.tick]\n\t\t\t\t\tdynamic_bytes+=cp.packed_state.size()\n\t\t\tvar original_digest: String=Codec.digest(exported)\n\t\t\tvar fork=session.get_script().new()\n\t\t\tif not fork.load_live_session(session) or Codec.digest(fork.export_data())!=original_digest:\n\t\t\t\tfail(\"live fork archive equivalence\")\n\t\t\t\treturn\n\t\t\tvar path: String=\"user://position_segment_test.replay\"\n\t\t\tif FileAccess.file_exists(path) or not session.save_file(path):\n\t\t\t\tfail(\"save\")\n\t\t\t\treturn\n\t\t\tvar loaded=session.get_script().new()\n\t\t\tif not loaded.load_file(path) or Codec.digest(loaded.export_data())!=original_digest:\n\t\t\t\tfail(\"legacy import\")\n\t\t\t\treturn\n\t\t\tfor target in [599,601,1199,1201,2999,3000,121,3000]:\n\t\t\t\tfor viewer in [fork,loaded]:\n\t\t\t\t\tif not viewer.seek(target) or viewer.tick!=target or Codec.sporting_hash(viewer.race,viewer.policy)!=session.hashes[target-1]:\n\t\t\t\t\t\tfail(\"seek \"+str(target))\n\t\t\t\t\t\treturn\n\t\t\t\tif Codec.digest(Codec.fields(fork.race.telemetry))!=Codec.digest(Codec.fields(loaded.race.telemetry)):\n\t\t\t\t\tfail(\"telemetry seek \"+str(target))\n\t\t\t\t\treturn\n\t\t\texported.checkpoints[-1].state.telemetry.position_history[0][\"wear_percent\"]=-999.0\n\t\t\tif Codec.digest(session.export_data())!=original_digest:\n\t\t\t\tfail(\"export aliases recorder\")\n\t\t\t\treturn\n\t\t\tprint(\"APEX_HISTORY_TRACE \",JSON.stringify({\"ticks\":session.tick,\"initial_hash\":initial_hash,\"command_hash\":command_hash,\"hashes\":Array(session.hashes),\"anchors\":anchors,\"full_race\":false,\"fork_seeks\":8,\"file_seeks\":8,\"control_retained_payload_bytes\":control_bytes,\"segmented_retained_payload_bytes\":dynamic_bytes+segment_bytes,\"archive_equivalent\":true}))\n\t\t\tquit(0)\n\t\t\treturn\n"+anchor))
           PY
           timeout 240s godot --headless --single-threaded-scene --path . --import > "$RUNNER_TEMP/history-import.log" 2>&1 || { tail -n 100 "$RUNNER_TEMP/history-import.log"; exit 1; }
           if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:)' "$RUNNER_TEMP/history-import.log"; then tail -n 100 "$RUNNER_TEMP/history-import.log"; exit 1; fi
@@ -98,28 +93,29 @@ jobs:
           for row in rows:
               assert row["byte_equal"] is True and row["negative_controls"] is True
               assert row["rows"]>previous and row["new_rows"]==row["rows"]-previous
-              assert row["candidate_us"]==sum(row[k] for k in ("guard_us","append_us","dynamic_us"))
-              assert all(type(row[k]) is int and row[k]>=0 for k in ("control_us","guard_us","append_us","dynamic_us","restore_us","verify_us"))
-              assert all(type(row[k]) is int and row[k]>0 for k in ("full_raw_bytes","full_packed_bytes","dynamic_packed_bytes","new_segment_bytes","all_segment_bytes"))
+              assert row["candidate_us"]==sum(row[k] for k in ("freeze_guard_us","append_us","dynamic_us"))
+              assert all(type(row[k]) is int and row[k]>=0 for k in ("control_us","freeze_guard_us","append_us","dynamic_us","restore_us"))
+              assert all(type(row[k]) is int and row[k]>0 for k in ("full_packed_bytes","dynamic_packed_bytes","new_segment_bytes"))
               previous=row["rows"]
           assert previous==1440
+          assert r["archive_equivalent"] is True and r["fork_seeks"]==r["file_seeks"]==8
+          assert r["control_retained_payload_bytes"]>0 and r["segmented_retained_payload_bytes"]>0
           total_control=sum(x["control_us"] for x in rows)
           total_candidate=sum(x["candidate_us"] for x in rows)
           assert total_control>0 and total_candidate>0
-          report={"schema":1,"game_sha":"e15efce341fb417a499a97a4d7eba77891f6f152","ticks":r["ticks"],"first_divergence":None,"rows":rows,"total_control_us":total_control,"total_candidate_us":total_candidate,"relative_reduction":1-total_candidate/total_control,"scope":"public hosted dry Monza; measured encode path only, excludes freeze and validation costs, not production storage/seek/FPS","production_changed":False,"full_race":False}
-          out=t/"position-segment-public"
+          report={"schema":1,"game_sha":"d89cf6efad5436d3a2f306bb4aef474fd5fad303","ticks":r["ticks"],"first_divergence":None,"rows":rows,"total_control_us":total_control,"total_candidate_us":total_candidate,"relative_reduction":1-total_candidate/total_control,"archive_equivalent":r["archive_equivalent"],"fork_seeks":r["fork_seeks"],"file_seeks":r["file_seeks"],"control_retained_payload_bytes":r["control_retained_payload_bytes"],"segmented_retained_payload_bytes":r["segmented_retained_payload_bytes"],"scope":"public hosted dry Monza; encode includes freeze and guard, excludes reference validation; compressed payload only, not RSS; no physical FPS","production_changed":False,"full_race":False}
+          out=t/"position-storage-public"
           out.mkdir()
           (out/"report.json").write_text(json.dumps(report,indent=2))
           print("APEX_POSITION_SEGMENT_OBSERVED",json.dumps(report))
           PY
           cp "$RUNNER_TEMP/history-original.gd" "$src"
-          cp "$RUNNER_TEMP/telemetry-original.gd" "$telemetry"
           trap - EXIT
           git diff --exit-code HEAD --
           test -z "$(git status --porcelain --untracked-files=no)"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: monza-position-segment-3000
-          path: ${{ runner.temp }}/position-segment-public/
+          name: monza-position-storage-3000
+          path: ${{ runner.temp }}/position-storage-public/
           retention-days: 7
           if-no-files-found: error
