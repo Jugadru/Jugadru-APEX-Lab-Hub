@@ -1,0 +1,115 @@
+name: APEX telemetry history attribution 047
+on:
+  push:
+    branches: ['experiment/telemetry-attribution-047']
+    paths: ['.github/workflows/telemetry-attribution-047.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  history-attribution:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: hub
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Jugadru/APEX-Simulation
+          ref: e15efce341fb417a499a97a4d7eba77891f6f152
+          path: race-game
+          persist-credentials: false
+      - uses: chickensoft-games/setup-godot@ac93246ea68518a384c1c280a496e5989341f2f6
+        with:
+          version: '4.7.2'
+          use-dotnet: false
+      - name: Exact public baseline and bounded telemetry attribution
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/race-game"
+          test "$(git rev-parse HEAD)" = e15efce341fb417a499a97a4d7eba77891f6f152
+          test -z "$(git status --porcelain --untracked-files=no)"
+          godot --version | grep -F '4.7.2.stable.official.ed1daf0bf'
+          export XDG_DATA_HOME="$RUNNER_TEMP/history-data" XDG_CONFIG_HOME="$RUNNER_TEMP/history-config" XDG_CACHE_HOME="$RUNNER_TEMP/history-cache"
+          mkdir -m 700 "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
+          archive="$RUNNER_TEMP/history-baseline.zip"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 60 --max-filesize 878143 --retry 0 --header "Authorization: Bearer $GH_TOKEN" --header "Accept: application/vnd.github+json" --output "$archive" https://api.github.com/repos/Jugadru/Jugadru-APEX-Lab-Hub/actions/artifacts/15440044662/zip
+          printf '%s  %s\n' '8eb48112142f1e428c6670dc94e80d50f0ccbf5d5a9e0e688ea82c53f1585f52' "$archive" | sha256sum --check
+          unset GH_TOKEN
+          src=scripts/core/race_replay_0660.gd
+          cp "$src" "$RUNNER_TEMP/history-original.gd"
+          trap 'cp "$RUNNER_TEMP/history-original.gd" "$src"' EXIT
+          python3 - <<'PY'
+          import os,pathlib
+          p=pathlib.Path("scripts/core/race_replay_0660.gd")
+          s=p.read_text()
+          a="\t\t\tcheckpoints.append(_packed_checkpoint(checkpoint()))\n"
+          b="\nfunc racecraft_report() -> Dictionary:\n"
+          assert s.count(a)==s.count(b)==1
+          s=s.replace(a,a+"\t\t\tif not _probe_history_attribution():\n\t\t\t\tpush_error(\"APEX history attribution failed\")\n\t\t\t\treturn false\n")
+          p.write_text(s.replace(b,"\n# Temporary diagnostic state only, never a replay archive field.\nconst _PROBE_HISTORIES = [\"sector_history\",\"lap_history\",\"position_history\",\"event_history\",\"pit_history\",\"weather_history\"]\nvar _probe_previous: Dictionary = {}\nvar _probe_segments: Dictionary = {}\nvar _probe_counts: Dictionary = {}\n\nfunc _probe_history_attribution() -> bool:\n\tvar state: Dictionary = Codec.capture(race)\n\tvar whole: PackedByteArray = var_to_bytes(state)\n\tvar groups: Dictionary = {}\n\tfor key in state:\n\t\tvar start: int = Time.get_ticks_usec()\n\t\tvar raw: PackedByteArray = var_to_bytes(state[key])\n\t\tgroups[key] = {\"bytes\":raw.size(),\"encode_us\":Time.get_ticks_usec()-start}\n\tvar fields: Dictionary = {}\n\tfor key in state.telemetry:\n\t\tfields[key] = var_to_bytes(state.telemetry[key]).size()\n\tvar histories: Dictionary = {}\n\tfor key in _PROBE_HISTORIES:\n\t\tvar values: Array = state.telemetry[key]\n\t\tif not values.is_typed() or values.get_typed_builtin()!=TYPE_DICTIONARY:\n\t\t\treturn false\n\t\tvar count: int = int(_probe_counts.get(key,0))\n\t\tif count>values.size():\n\t\t\treturn false\n\t\tvar t: int = Time.get_ticks_usec()\n\t\tvar complete: PackedByteArray = var_to_bytes(values)\n\t\tvar full_us: int = Time.get_ticks_usec()-t\n\t\tt = Time.get_ticks_usec()\n\t\tvar old_prefix: PackedByteArray = var_to_bytes(values.slice(0,count))\n\t\tvar prefix_us: int = Time.get_ticks_usec()-t\n\t\tvar prefix_equal: bool = not _probe_previous.has(key) or old_prefix==_probe_previous[key]\n\t\tif not prefix_equal:\n\t\t\tprinterr(\"APEX_HISTORY_MUTATION \",key,\" tick \",tick)\n\t\t\treturn false\n\t\tt = Time.get_ticks_usec()\n\t\tvar tail: PackedByteArray = var_to_bytes(values.slice(count))\n\t\tvar append_us: int = Time.get_ticks_usec()-t\n\t\tif not _probe_segments.has(key):\n\t\t\t_probe_segments[key] = []\n\t\t_probe_segments[key].append(tail)\n\t\tt = Time.get_ticks_usec()\n\t\tvar recovered: Array = values.slice(0,0)\n\t\tvar segment_bytes: int = 0\n\t\tfor segment in _probe_segments[key]:\n\t\t\tsegment_bytes += segment.size()\n\t\t\tvar decoded: Variant = bytes_to_var(segment)\n\t\t\tif not decoded is Array:\n\t\t\t\treturn false\n\t\t\trecovered.append_array(decoded)\n\t\tvar reconstruct_us: int = Time.get_ticks_usec()-t\n\t\tt = Time.get_ticks_usec()\n\t\tvar recovered_bytes: PackedByteArray = var_to_bytes(recovered)\n\t\tvar verify_us: int = Time.get_ticks_usec()-t\n\t\tif recovered_bytes != complete:\n\t\t\treturn false\n\t\t_probe_previous[key] = complete\n\t\t_probe_counts[key] = values.size()\n\t\thistories[key] = {\"rows\":values.size(),\"new_rows\":values.size()-count,\"bytes\":complete.size(),\"new_bytes\":tail.size(),\"segment_bytes\":segment_bytes,\"full_us\":full_us,\"prefix_validation_us\":prefix_us,\"append_us\":append_us,\"reconstruct_us\":reconstruct_us,\"verify_us\":verify_us,\"prefix_equal\":prefix_equal,\"byte_equal\":true}\n\tprint(\"APEX_HISTORY_ATTRIBUTION \",JSON.stringify({\"tick\":tick,\"state_bytes\":whole.size(),\"groups\":groups,\"telemetry_fields\":fields,\"histories\":histories}))\n\treturn true\n"+b))
+          h=(pathlib.Path(os.environ["GITHUB_WORKSPACE"])/"hub/benchmarks/full_race_monza.gd").read_text()
+          c="\t\tif smoke:\n"
+          assert h.count(c)==1
+          with (pathlib.Path(os.environ["RUNNER_TEMP"])/"history3000.gd").open("x") as out:
+              out.write(h.replace(c,"\t\tif session.tick >= 3000:\n\t\t\thost.set_process(false)\n\t\t\tactive=false\n\t\t\tif session.hashes.size()!=session.tick or session.cursor!=2:\n\t\t\t\tfail(\"trace coverage\")\n\t\t\t\treturn\n\t\t\tvar anchors: Array=[]\n\t\t\tfor cp in session.checkpoints:\n\t\t\t\tanchors.append(int(cp.tick))\n\t\t\tprint(\"APEX_HISTORY_TRACE \",JSON.stringify({\"ticks\":session.tick,\"initial_hash\":initial_hash,\"command_hash\":command_hash,\"hashes\":Array(session.hashes),\"anchors\":anchors,\"full_race\":false}))\n\t\t\tquit(0)\n\t\t\treturn\n"+c))
+          PY
+          timeout 240s godot --headless --single-threaded-scene --path . --import > "$RUNNER_TEMP/history-import.log" 2>&1 || { tail -n 100 "$RUNNER_TEMP/history-import.log"; exit 1; }
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:)' "$RUNNER_TEMP/history-import.log"; then tail -n 100 "$RUNNER_TEMP/history-import.log"; exit 1; fi
+          script="$RUNNER_TEMP/history3000.gd"
+          timeout 30s godot --headless --path . --check-only --script "$script" > "$RUNNER_TEMP/history-parse.log" 2>&1 || { cat "$RUNNER_TEMP/history-parse.log"; exit 1; }
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:)' "$RUNNER_TEMP/history-parse.log"; then cat "$RUNNER_TEMP/history-parse.log"; exit 1; fi
+          export APEX_FULL_RACE_MODE=headless APEX_FULL_RACE_APPROVED=1
+          timeout --kill-after=5s 240s godot --headless --path . --script "$script" > "$RUNNER_TEMP/history3000.log" 2>&1 || { tail -n 30 "$RUNNER_TEMP/history3000.log"; exit 1; }
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:|APEX_FULL_RACE_BLOCKED|APEX_HISTORY_MUTATION)' "$RUNNER_TEMP/history3000.log"; then tail -n 30 "$RUNNER_TEMP/history3000.log"; exit 1; fi
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,zipfile
+          t=pathlib.Path(os.environ["RUNNER_TEMP"])
+          with zipfile.ZipFile(t/"history-baseline.zip") as z:
+              assert z.namelist()==["trace.json"] and z.getinfo("trace.json").file_size<=8000000
+              baseline=json.loads(z.read("trace.json"))
+          payload=dict(baseline)
+          claimed=payload.pop("report_sha256")
+          assert hashlib.sha256(json.dumps(payload,sort_keys=True,ensure_ascii=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()==claimed=="5c1172f618432effaa74ac96a2a5d3250a738472276dbe04b19eb6546d62ef84"
+          lines=(t/"history3000.log").read_text().splitlines()
+          def read(m):
+              return [json.loads(l[len(m):]) for l in lines if l.startswith(m)]
+          trace=read("APEX_HISTORY_TRACE ")
+          rows=read("APEX_HISTORY_ATTRIBUTION ")
+          assert len(trace)==1 and [r["tick"] for r in rows]==list(range(300,3001,300))
+          r=trace[0]
+          assert 3000<=r["ticks"]<=3015 and len(r["hashes"])==r["ticks"]
+          assert all(r[k]==baseline[k] for k in ("initial_hash","command_hash"))
+          assert r["hashes"]==baseline["hashes"][:r["ticks"]]
+          assert r["anchors"]==[0,600,1200,1500,1800,2100,2400,2700,3000]
+          names={"sector_history","lap_history","position_history","event_history","pit_history","weather_history"}
+          previous={k:0 for k in names}
+          for row in rows:
+              assert set(row["histories"])==names and row["state_bytes"]>0
+              assert set(row["groups"])=={"schema","engine","rng","weather","track_dynamics","telemetry"}
+              for k,x in row["histories"].items():
+                  assert x["prefix_equal"] is True and x["byte_equal"] is True and x["rows"]>=previous[k] and x["new_rows"]==x["rows"]-previous[k]
+                  assert x["bytes"]==row["telemetry_fields"][k]
+                  assert all(type(x[q]) is int and x[q]>=0 for q in ("full_us","append_us","prefix_validation_us","reconstruct_us","verify_us","bytes","new_bytes","segment_bytes"))
+                  previous[k]=x["rows"]
+          report={"schema":1,"game_sha":"e15efce341fb417a499a97a4d7eba77891f6f152","ticks":r["ticks"],"first_divergence":None,"rows":rows,"scope":"public hosted dry Monza; individual encoded group sizes include headers, not additive exact attribution; prefix immutability observed only at sampled checkpoints; validation overhead separate","production_changed":False,"full_race":False}
+          out=t/"history-attribution-public"
+          out.mkdir()
+          (out/"report.json").write_text(json.dumps(report,indent=2))
+          print("APEX_HISTORY_ATTRIBUTION_OBSERVED",json.dumps({"ticks":r["ticks"],"first_divergence":None,"comparisons":len(rows)*len(names),"first":rows[0],"last":rows[-1]}))
+          PY
+          cp "$RUNNER_TEMP/history-original.gd" "$src"
+          trap - EXIT
+          git diff --exit-code HEAD --
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: monza-history-attribution-3000
+          path: ${{ runner.temp }}/history-attribution-public/
+          retention-days: 7
+          if-no-files-found: error
