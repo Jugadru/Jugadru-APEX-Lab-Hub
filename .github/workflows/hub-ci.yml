@@ -795,3 +795,88 @@ jobs:
           PY
           git diff --exit-code HEAD --
           test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Attribute actual checkpoint costs on bounded official headless trace
+        if: github.head_ref == 'feature/hardware-benchmark-suite-3-2-5' || github.ref == 'refs/heads/feature/hardware-benchmark-suite-3-2-5'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/race-game"
+          test "$(git rev-parse HEAD)" = e15efce341fb417a499a97a4d7eba77891f6f152
+          test -z "$(git status --porcelain --untracked-files=no)"
+          export XDG_DATA_HOME="$RUNNER_TEMP/checkpoint-profile-data"
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/checkpoint-profile-config"
+          export XDG_CACHE_HOME="$RUNNER_TEMP/checkpoint-profile-cache"
+          mkdir -m 700 "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
+          # Disposable hosted checkout only. Restore tracked source on exit.
+          src=scripts/core/race_replay_0660.gd
+          cp "$src" "$RUNNER_TEMP/checkpoint-original.gd"
+          trap 'cp "$RUNNER_TEMP/checkpoint-original.gd" "$src"' EXIT
+          python3 - <<'PY'
+          import os,pathlib
+          p=pathlib.Path("scripts/core/race_replay_0660.gd")
+          source=p.read_text()
+          for old,new in [["func _packed_checkpoint(legacy: Dictionary) -> Dictionary:\n","# Temporary hosted profiling only; these fields are not part of race state.\nvar _probe_serial_us: int = 0\nvar _probe_compress_us: int = 0\nvar _probe_raw_bytes: int = 0\nvar _probe_packed_bytes: int = 0\n\nfunc _packed_checkpoint(legacy: Dictionary) -> Dictionary:\n"],["\tvar raw: PackedByteArray = var_to_bytes(legacy.state)\n\tvar compressed: PackedByteArray = raw.compress(CHECKPOINT_CODEC)\n","\tvar probe_started: int = Time.get_ticks_usec()\n\tvar raw: PackedByteArray = var_to_bytes(legacy.state)\n\t_probe_serial_us = Time.get_ticks_usec()-probe_started\n\tprobe_started = Time.get_ticks_usec()\n\tvar compressed: PackedByteArray = raw.compress(CHECKPOINT_CODEC)\n\t_probe_compress_us = Time.get_ticks_usec()-probe_started\n\t_probe_raw_bytes = raw.size()\n\t_probe_packed_bytes = compressed.size()\n"],["\t\t\tcheckpoints.append(_packed_checkpoint(checkpoint()))\n","\t\t\tvar static_before: int = OS.get_static_memory_usage()\n\t\t\tvar count_before: int = checkpoints.size()\n\t\t\tvar phase_start: int = Time.get_ticks_usec()\n\t\t\tvar snapshot: Dictionary = checkpoint()\n\t\t\tvar capture_us: int = Time.get_ticks_usec()-phase_start\n\t\t\tphase_start = Time.get_ticks_usec()\n\t\t\tcheckpoints.append(_packed_checkpoint(snapshot))\n\t\t\tvar packing_us: int = Time.get_ticks_usec()-phase_start\n\t\t\tphase_start = Time.get_ticks_usec()\n\t\t\tsnapshot = {}\n\t\t\tvar release_us: int = Time.get_ticks_usec()-phase_start\n\t\t\tvar retention_start: int = Time.get_ticks_usec()\n"],["\t\t\t\tcheckpoints.remove_at(remove_index)\n","\t\t\t\tcheckpoints.remove_at(remove_index)\n\t\t\tvar retention_us: int = Time.get_ticks_usec()-retention_start\n\t\t\tvar static_after: int = OS.get_static_memory_usage()\n\t\t\tprint(\"APEX_CHECKPOINT_PHASE \",JSON.stringify({\"tick\":tick,\"capture_us\":capture_us,\"packing_us\":packing_us,\"serialize_us\":_probe_serial_us,\"compress_us\":_probe_compress_us,\"release_us\":release_us,\"retention_us\":retention_us,\"raw_bytes\":_probe_raw_bytes,\"packed_bytes\":_probe_packed_bytes,\"count_before\":count_before,\"count_after\":checkpoints.size(),\"static_before\":static_before,\"static_after\":static_after}))\n"]]:
+              assert source.count(old)==1
+              source=source.replace(old,new)
+          p.write_text(source)
+          original=pathlib.Path(os.environ["GITHUB_WORKSPACE"])/"hub/benchmarks/full_race_monza.gd"
+          harness=original.read_text()
+          anchor="\t\tif smoke:\n"
+          assert harness.count(anchor)==1
+          with (pathlib.Path(os.environ["RUNNER_TEMP"])/"checkpoint3000.gd").open("x") as out:
+              out.write(harness.replace(anchor,"\t\tif session.tick >= 3000:\n\t\t\thost.set_process(false)\n\t\t\tactive = false\n\t\t\tif session.hashes.size()!=session.tick or session.cursor!=2:\n\t\t\t\tfail(\"profile trace coverage\")\n\t\t\t\treturn\n\t\t\tvar anchors: Array = []\n\t\t\tfor cp in session.checkpoints:\n\t\t\t\tanchors.append(int(cp.tick))\n\t\t\tprint(\"APEX_CHECKPOINT_PREFIX \",JSON.stringify({\"ticks\":session.tick,\"initial_hash\":initial_hash,\"command_hash\":command_hash,\"hashes\":Array(session.hashes),\"anchors\":anchors,\"memory_samples\":memory_samples,\"full_race\":false}))\n\t\t\tquit(0)\n\t\t\treturn\n"+anchor))
+          PY
+          script="$RUNNER_TEMP/checkpoint3000.gd"
+          timeout 30s godot --headless --path . --check-only --script "$script" > "$RUNNER_TEMP/checkpoint-parse.log" 2>&1 || { cat "$RUNNER_TEMP/checkpoint-parse.log"; exit 1; }
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:)' "$RUNNER_TEMP/checkpoint-parse.log"; then cat "$RUNNER_TEMP/checkpoint-parse.log"; exit 1; fi
+          export APEX_FULL_RACE_MODE=headless APEX_FULL_RACE_APPROVED=1
+          timeout --kill-after=5s 240s godot --headless --path . --script "$script" > "$RUNNER_TEMP/checkpoint3000.log" 2>&1 || { tail -n 30 "$RUNNER_TEMP/checkpoint3000.log"; exit 1; }
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:|APEX_FULL_RACE_BLOCKED)' "$RUNNER_TEMP/checkpoint3000.log"; then tail -n 30 "$RUNNER_TEMP/checkpoint3000.log"; exit 1; fi
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,statistics,zipfile
+          t=pathlib.Path(os.environ["RUNNER_TEMP"])
+          with zipfile.ZipFile(t/"extended-baseline.zip") as z:
+              assert z.namelist()==["trace.json"] and z.getinfo("trace.json").file_size<=8000000
+              baseline=json.loads(z.read("trace.json"))
+          payload=dict(baseline)
+          claimed=payload.pop("report_sha256")
+          assert hashlib.sha256(json.dumps(payload,sort_keys=True,ensure_ascii=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()==claimed=="5c1172f618432effaa74ac96a2a5d3250a738472276dbe04b19eb6546d62ef84"
+          lines=(t/"checkpoint3000.log").read_text().splitlines()
+          def read(marker):
+              return [json.loads(x[len(marker):]) for x in lines if x.startswith(marker)]
+          trace=read("APEX_CHECKPOINT_PREFIX ")
+          rows=read("APEX_CHECKPOINT_PHASE ")
+          assert len(trace)==1
+          r=trace[0]
+          assert 3000<=r["ticks"]<=3015 and len(r["hashes"])==r["ticks"]
+          assert all(r[k]==baseline[k] for k in ("initial_hash","command_hash"))
+          assert r["hashes"]==baseline["hashes"][:r["ticks"]]
+          assert [x["tick"] for x in rows]==list(range(300,3001,300))
+          assert len(r["anchors"])==9 and r["anchors"][0]==0 and r["anchors"][-1]==3000
+          phases=("capture_us","packing_us","serialize_us","compress_us","release_us","retention_us")
+          for x in rows:
+              assert all(type(x[k]) is int and x[k]>=0 for k in phases)
+              assert x["packing_us"]>=x["serialize_us"]+x["compress_us"]
+              assert 0<x["packed_bytes"]<=x["raw_bytes"]
+              assert x["count_after"]==min(9,x["count_before"]+1)
+          assert any(x["count_before"]==9 for x in rows)
+          summary={k:{"median":statistics.median(x[k] for x in rows),"max":max(x[k] for x in rows)} for k in phases}
+          report={"schema":1,"scope":"instrumented hosted headless; not physical latency or allocation attribution","game_sha":"e15efce341fb417a499a97a4d7eba77891f6f152","ticks":r["ticks"],"first_divergence":None,"rows":rows,"summary":summary,"anchors":r["anchors"],"memory_samples":r["memory_samples"],"full_race":False,"allocation_attribution":"NOT_RUN","physical_render":"NOT_RUN"}
+          out=t/"checkpoint-profile-public"
+          out.mkdir()
+          with (out/"report.json").open("x") as f:
+              json.dump(report,f,indent=2)
+          print("APEX_CHECKPOINT_PROFILE_OBSERVED",json.dumps({k:v for k,v in report.items() if k!="memory_samples"}))
+          PY
+          cp "$RUNNER_TEMP/checkpoint-original.gd" "$src"
+          trap - EXIT
+          git diff --exit-code HEAD --
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Retain public checkpoint attribution diagnostic
+        if: github.head_ref == 'feature/hardware-benchmark-suite-3-2-5' || github.ref == 'refs/heads/feature/hardware-benchmark-suite-3-2-5'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: monza-checkpoint-phase-3000
+          path: ${{ runner.temp }}/checkpoint-profile-public/
+          retention-days: 7
+          if-no-files-found: error
