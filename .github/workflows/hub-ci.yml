@@ -603,6 +603,73 @@ jobs:
           path: ${{ runner.temp }}/geometry-catalog-public/
           retention-days: 7
           if-no-files-found: error
+      - name: Compare extended Monza prefix and replay restoration against exact historical trace
+        if: github.head_ref == 'feature/hardware-benchmark-suite-3-2-5' || github.ref == 'refs/heads/feature/hardware-benchmark-suite-3-2-5'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/race-game"
+          test "$(git rev-parse HEAD)" = e15efce341fb417a499a97a4d7eba77891f6f152
+          test -z "$(git status --porcelain --untracked-files=no)"
+          export XDG_DATA_HOME="$RUNNER_TEMP/extended-data"
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/extended-config"
+          export XDG_CACHE_HOME="$RUNNER_TEMP/extended-cache"
+          mkdir -m 700 "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
+          archive="$RUNNER_TEMP/extended-baseline.zip"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 60 --max-filesize 878143 --retry 0 --header "Authorization: Bearer $GH_TOKEN" --header "Accept: application/vnd.github+json" --output "$archive" https://api.github.com/repos/Jugadru/Jugadru-APEX-Lab-Hub/actions/artifacts/15440044662/zip
+          printf '%s  %s\n' '8eb48112142f1e428c6670dc94e80d50f0ccbf5d5a9e0e688ea82c53f1585f52' "$archive" | sha256sum --check
+          unset GH_TOKEN
+          python3 - <<'PY'
+          import os,pathlib
+          src=pathlib.Path(os.environ["GITHUB_WORKSPACE"])/"hub/benchmarks/full_race_monza.gd"
+          dst=pathlib.Path(os.environ["RUNNER_TEMP"])/"extended640.gd"
+          source=src.read_text()
+          anchor="\t\tif smoke:\n"
+          assert source.count(anchor)==1
+          with dst.open("x") as out:
+              out.write(source.replace(anchor,"\t\tvar expected_profile := \"19973693316d3a3f131efcb3ca57cd46ec6b68d9dfb616a3245572c45c969429\"\n\t\tif session.tick >= 640:\n\t\t\thost.set_process(false)\n\t\t\tactive = false\n\t\t\tif Codec.digest(host.race.racing_line_profile)!=expected_profile or session.hashes.size()!=session.tick or session.cursor!=2:\n\t\t\t\tfail(\"extended trace or profile\")\n\t\t\t\treturn\n\t\t\tvar anchors: Array = []\n\t\t\tfor cp in session.checkpoints:\n\t\t\t\tanchors.append(int(cp.tick))\n\t\t\tif anchors != [0,300,600]:\n\t\t\t\tfail(\"checkpoint coverage\")\n\t\t\t\treturn\n\t\t\tvar replay_path := \"user://probe640.replay\"\n\t\t\tif not session.save_file(replay_path):\n\t\t\t\tfail(\"replay save\")\n\t\t\t\treturn\n\t\t\tvar replay = session.get_script().new()\n\t\t\tif not replay.load_file(replay_path):\n\t\t\t\tfail(\"replay import: \"+str(replay.error))\n\t\t\t\treturn\n\t\t\tvar checked: Array = []\n\t\t\tfor target in [299,301,599,601,121,640]:\n\t\t\t\tif not replay.seek(target) or replay.tick!=target or Codec.sporting_hash(replay.race,replay.policy)!=session.hashes[target-1] or Codec.digest(replay.race.racing_line_profile)!=expected_profile:\n\t\t\t\t\tfail(\"replay seek \"+str(target)+\": \"+str(replay.error))\n\t\t\t\t\treturn\n\t\t\t\tchecked.append(target)\n\t\t\tprint(\"APEX_EXTENDED_640 \", JSON.stringify({\"ticks\":session.tick,\"initial_hash\":initial_hash,\"command_hash\":command_hash,\"profile\":expected_profile,\"hashes\":Array(session.hashes),\"checkpoints\":anchors,\"seek_ticks\":checked,\"full_race\":false}))\n\t\t\tquit(0)\n\t\t\treturn\n"+anchor))
+          PY
+          script="$RUNNER_TEMP/extended640.gd"
+          timeout 30s godot --headless --path . --check-only --script "$script" > "$RUNNER_TEMP/extended-parse.log" 2>&1 || { cat "$RUNNER_TEMP/extended-parse.log"; exit 1; }
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:)' "$RUNNER_TEMP/extended-parse.log"; then cat "$RUNNER_TEMP/extended-parse.log"; exit 1; fi
+          export APEX_FULL_RACE_MODE=headless APEX_FULL_RACE_APPROVED=1
+          timeout --kill-after=5s 180s godot --headless --path . --script "$script" > "$RUNNER_TEMP/extended.log" 2>&1 || { tail -n 100 "$RUNNER_TEMP/extended.log"; exit 1; }
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:|APEX_FULL_RACE_BLOCKED)' "$RUNNER_TEMP/extended.log"; then tail -n 100 "$RUNNER_TEMP/extended.log"; exit 1; fi
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,zipfile
+          temp=pathlib.Path(os.environ["RUNNER_TEMP"])
+          with zipfile.ZipFile(temp/"extended-baseline.zip") as z:
+              assert z.namelist()==["trace.json"] and z.getinfo("trace.json").file_size<=8000000
+              baseline=json.loads(z.read("trace.json"))
+          payload=dict(baseline)
+          claimed=payload.pop("report_sha256")
+          assert hashlib.sha256(json.dumps(payload,sort_keys=True,ensure_ascii=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()==claimed=="5c1172f618432effaa74ac96a2a5d3250a738472276dbe04b19eb6546d62ef84"
+          marker="APEX_EXTENDED_640 "
+          rows=[json.loads(line[len(marker):]) for line in (temp/"extended.log").read_text().splitlines() if line.startswith(marker)]
+          assert len(rows)==1
+          r=rows[0]
+          assert 640<=r["ticks"]<=655 and len(r["hashes"])==r["ticks"]
+          assert all(r[k]==baseline[k] for k in ("initial_hash","command_hash"))
+          assert r["profile"]=="19973693316d3a3f131efcb3ca57cd46ec6b68d9dfb616a3245572c45c969429"
+          assert r["checkpoints"]==[0,300,600] and r["seek_ticks"]==[299,301,599,601,121,640]
+          first=next((i for i,(a,b) in enumerate(zip(baseline["hashes"],r["hashes"]),1) if a!=b),None)
+          print("APEX_EXTENDED_640_OBSERVED",json.dumps({"ticks":r["ticks"],"first_divergence":first,"checkpoints":r["checkpoints"],"seek_ticks":r["seek_ticks"],"full_race":False}))
+          assert first is None
+          assert not list(pathlib.Path(os.environ["XDG_DATA_HOME"]).rglob("apex_full_race_monza.json"))
+          # Only public fixture geometry, never operator receipts. Recoverable text
+          # transport for exact bytes when the connector cannot expose ZIP contents.
+          import base64
+          root=temp/"geometry-catalog-public"
+          manifest=json.loads((root/"manifest.json").read_text())
+          for entry in manifest["profiles"]:
+              raw=(root/(entry["track"]+".bin")).read_bytes()
+              assert hashlib.sha256(raw).hexdigest()==entry["profile_sha256"]
+              print("APEX_GEOMETRY_BYTES",entry["track"],base64.b64encode(raw).decode("ascii"))
+          PY
+          git diff --exit-code HEAD --
+          test -z "$(git status --porcelain --untracked-files=no)"
       - name: Prepare explicit rootless Mesa Vulkan runtime
         shell: bash
         run: bash "$GITHUB_WORKSPACE/hub/tools/prepare_ci_lavapipe.sh"
