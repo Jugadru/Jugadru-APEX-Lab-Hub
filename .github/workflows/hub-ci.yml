@@ -670,6 +670,81 @@ jobs:
           PY
           git diff --exit-code HEAD --
           test -z "$(git status --porcelain --untracked-files=no)"
+      # Complementary isolated candidate check; never a substitute for the game's FAST.
+      - name: Checkout exact experimental geometry candidate
+        if: github.head_ref == 'feature/hardware-benchmark-suite-3-2-5' || github.ref == 'refs/heads/feature/hardware-benchmark-suite-3-2-5'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Jugadru/APEX-Simulation
+          ref: 3a0738b5b3fd5d34bce20becc459c2b42f80a8e9
+          path: geometry-candidate
+          persist-credentials: false
+      - name: Run candidate native geometry and replay regression with official prefix
+        if: github.head_ref == 'feature/hardware-benchmark-suite-3-2-5' || github.ref == 'refs/heads/feature/hardware-benchmark-suite-3-2-5'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/geometry-candidate"
+          test "$(git rev-parse HEAD)" = 3a0738b5b3fd5d34bce20becc459c2b42f80a8e9
+          test -z "$(git status --porcelain --untracked-files=no)"
+          export XDG_DATA_HOME="$RUNNER_TEMP/candidate-data"
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/candidate-config"
+          export XDG_CACHE_HOME="$RUNNER_TEMP/candidate-cache"
+          mkdir -m 700 "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
+          godot --version | grep -F '4.7.2.stable.official.ed1daf0bf'
+          python3 - <<'PY'
+          import base64, hashlib, json, os, pathlib
+          tmp=pathlib.Path(os.environ["RUNNER_TEMP"])
+          original=json.loads((tmp/"geometry-catalog-public/manifest.json").read_text())
+          candidate=json.loads(pathlib.Path("data/sporting_geometry_catalog_047.json").read_text())
+          assert len(candidate["profiles"])==len(original["profiles"])==20
+          for entry in original["profiles"]:
+              code=entry["track"]
+              row=candidate["profiles"][code]
+              raw=base64.b64decode(row["base64"],validate=True)
+              assert all(row[k]==v for k,v in entry.items())
+              assert raw==(tmp/"geometry-catalog-public"/(code+".bin")).read_bytes()
+              assert hashlib.sha256(raw).hexdigest()==entry["profile_sha256"]
+          source=pathlib.Path("tests/sporting_geometry_catalog_047_test.gd").read_text()
+          anchor="\t\t\tprint(\"SPORTING_GEOMETRY_047_PASS \""
+          assert source.count(anchor)==1
+          with (tmp/"candidate640.gd").open("x") as out:
+              out.write(source.replace(anchor,"\t\t\tprint(\"APEX_CANDIDATE_640_TRACE \", JSON.stringify({\"ticks\":session.tick,\"initial_hash\":initial_hash,\"command_hash\":command_hash,\"hashes\":Array(session.hashes)}))\n"+anchor))
+          print("APEX_CANDIDATE_CATALOG_MATCH",20)
+          PY
+          timeout 240s godot --headless --single-threaded-scene --path . --import > "$RUNNER_TEMP/candidate-import.log" 2>&1 || { tail -n 100 "$RUNNER_TEMP/candidate-import.log"; exit 1; }
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:)' "$RUNNER_TEMP/candidate-import.log"; then tail -n 100 "$RUNNER_TEMP/candidate-import.log"; exit 1; fi
+          script="$RUNNER_TEMP/candidate640.gd"
+          timeout 30s godot --headless --path . --check-only --script "$script" > "$RUNNER_TEMP/candidate-parse.log" 2>&1 || { cat "$RUNNER_TEMP/candidate-parse.log"; exit 1; }
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:)' "$RUNNER_TEMP/candidate-parse.log"; then cat "$RUNNER_TEMP/candidate-parse.log"; exit 1; fi
+          timeout --kill-after=5s 180s godot --headless --path . --script "$script" > "$RUNNER_TEMP/candidate640.log" 2>&1 || { tail -n 50 "$RUNNER_TEMP/candidate640.log"; exit 1; }
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:|APEX_FULL_RACE_BLOCKED)' "$RUNNER_TEMP/candidate640.log"; then tail -n 50 "$RUNNER_TEMP/candidate640.log"; exit 1; fi
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,zipfile
+          tmp=pathlib.Path(os.environ["RUNNER_TEMP"])
+          with zipfile.ZipFile(tmp/"extended-baseline.zip") as z:
+              assert z.namelist()==["trace.json"] and z.getinfo("trace.json").file_size<=8000000
+              baseline=json.loads(z.read("trace.json"))
+          payload=dict(baseline)
+          claimed=payload.pop("report_sha256")
+          assert hashlib.sha256(json.dumps(payload,sort_keys=True,ensure_ascii=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()==claimed=="5c1172f618432effaa74ac96a2a5d3250a738472276dbe04b19eb6546d62ef84"
+          lines=(tmp/"candidate640.log").read_text().splitlines()
+          def read(marker):
+              rows=[json.loads(l[len(marker):]) for l in lines if l.startswith(marker)]
+              assert len(rows)==1
+              return rows[0]
+          r=read("APEX_CANDIDATE_640_TRACE ")
+          receipt=read("SPORTING_GEOMETRY_047_PASS ")
+          assert 640<=r["ticks"]<=655 and len(r["hashes"])==r["ticks"]==receipt["ticks"]
+          assert all(r[k]==baseline[k] for k in ("initial_hash","command_hash"))
+          assert receipt["profiles"]==20 and receipt["official_prefix"]==144
+          assert receipt["checkpoints"]==[0,300,600] and receipt["seeks"]==6 and receipt["experimental_only"] is True
+          first=next((i for i,(a,b) in enumerate(zip(baseline["hashes"],r["hashes"]),1) if a!=b),None)
+          print("APEX_CANDIDATE_640_OBSERVED",json.dumps({"game_sha":"3a0738b5b3fd5d34bce20becc459c2b42f80a8e9","ticks":r["ticks"],"first_divergence":first,"profiles":20,"checkpoints":receipt["checkpoints"],"seeks":6,"full_race":False,"physical_gpu":False,"game_fast":"separate"}))
+          assert first is None
+          PY
+          git diff --exit-code HEAD --
+          test -z "$(git status --porcelain --untracked-files=no)"
       - name: Prepare explicit rootless Mesa Vulkan runtime
         shell: bash
         run: bash "$GITHUB_WORKSPACE/hub/tools/prepare_ci_lavapipe.sh"
