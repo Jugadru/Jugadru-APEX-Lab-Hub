@@ -1,4 +1,4 @@
-name: APEX telemetry history attribution 047
+name: APEX position history segmented encoding 047
 on:
   push:
     branches: ['experiment/telemetry-attribution-047']
@@ -25,7 +25,7 @@ jobs:
         with:
           version: '4.7.2'
           use-dotnet: false
-      - name: Exact public baseline and bounded telemetry attribution
+      - name: Exact public baseline and immutable position segment experiment
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -43,16 +43,23 @@ jobs:
           unset GH_TOKEN
           src=scripts/core/race_replay_0660.gd
           cp "$src" "$RUNNER_TEMP/history-original.gd"
-          trap 'cp "$RUNNER_TEMP/history-original.gd" "$src"' EXIT
+          telemetry=scripts/apex_telemetry.gd
+          cp "$telemetry" "$RUNNER_TEMP/telemetry-original.gd"
+          trap 'cp "$RUNNER_TEMP/history-original.gd" "$src"; cp "$RUNNER_TEMP/telemetry-original.gd" "$telemetry"' EXIT
           python3 - <<'PY'
           import os,pathlib
+          telemetry=pathlib.Path("scripts/apex_telemetry.gd")
+          ts=telemetry.read_text()
+          ta="\t\twhile _next_snapshot_at <= now + 0.000001:\n"
+          assert ts.count(ta)==1
+          telemetry.write_text(ts.replace(ta,"\t\t\tvar frozen_row: Dictionary = position_history[-1]\n\t\t\tfor field in frozen_row:\n\t\t\t\tif typeof(field) != TYPE_STRING or typeof(frozen_row[field]) not in [TYPE_NIL,TYPE_BOOL,TYPE_INT,TYPE_FLOAT,TYPE_STRING,TYPE_STRING_NAME]:\n\t\t\t\t\tpush_error(\"APEX unsupported mutable position value\")\n\t\t\t\t\treturn\n\t\t\tvar before_freeze: PackedByteArray = var_to_bytes(frozen_row)\n\t\t\tfrozen_row.make_read_only()\n\t\t\tif var_to_bytes(frozen_row)!=before_freeze:\n\t\t\t\tpush_error(\"APEX freeze altered bytes\")\n\t\t\t\treturn\n"+ta))
           p=pathlib.Path("scripts/core/race_replay_0660.gd")
           s=p.read_text()
           a="\t\t\tcheckpoints.append(_packed_checkpoint(checkpoint()))\n"
           b="\nfunc racecraft_report() -> Dictionary:\n"
           assert s.count(a)==s.count(b)==1
           s=s.replace(a,a+"\t\t\tif not _probe_history_attribution():\n\t\t\t\tpush_error(\"APEX history attribution failed\")\n\t\t\t\treturn false\n")
-          p.write_text(s.replace(b,"\n# Temporary diagnostic state only, never a replay archive field.\nconst _PROBE_HISTORIES = [\"sector_history\",\"lap_history\",\"position_history\",\"event_history\",\"pit_history\",\"weather_history\"]\nvar _probe_previous: Dictionary = {}\nvar _probe_segments: Dictionary = {}\nvar _probe_counts: Dictionary = {}\n\nfunc _probe_history_attribution() -> bool:\n\tvar state: Dictionary = Codec.capture(race)\n\tvar whole: PackedByteArray = var_to_bytes(state)\n\tvar groups: Dictionary = {}\n\tfor key in state:\n\t\tvar start: int = Time.get_ticks_usec()\n\t\tvar raw: PackedByteArray = var_to_bytes(state[key])\n\t\tgroups[key] = {\"bytes\":raw.size(),\"encode_us\":Time.get_ticks_usec()-start}\n\tvar fields: Dictionary = {}\n\tfor key in state.telemetry:\n\t\tfields[key] = var_to_bytes(state.telemetry[key]).size()\n\tvar histories: Dictionary = {}\n\tfor key in _PROBE_HISTORIES:\n\t\tvar values: Array = state.telemetry[key]\n\t\tif not values.is_typed() or values.get_typed_builtin()!=TYPE_DICTIONARY:\n\t\t\treturn false\n\t\tvar count: int = int(_probe_counts.get(key,0))\n\t\tif count>values.size():\n\t\t\treturn false\n\t\tvar t: int = Time.get_ticks_usec()\n\t\tvar complete: PackedByteArray = var_to_bytes(values)\n\t\tvar full_us: int = Time.get_ticks_usec()-t\n\t\tt = Time.get_ticks_usec()\n\t\tvar old_prefix: PackedByteArray = var_to_bytes(values.slice(0,count))\n\t\tvar prefix_us: int = Time.get_ticks_usec()-t\n\t\tvar prefix_equal: bool = not _probe_previous.has(key) or old_prefix==_probe_previous[key]\n\t\tif not prefix_equal:\n\t\t\tprinterr(\"APEX_HISTORY_MUTATION \",key,\" tick \",tick)\n\t\t\treturn false\n\t\tt = Time.get_ticks_usec()\n\t\tvar tail: PackedByteArray = var_to_bytes(values.slice(count))\n\t\tvar append_us: int = Time.get_ticks_usec()-t\n\t\tif not _probe_segments.has(key):\n\t\t\t_probe_segments[key] = []\n\t\t_probe_segments[key].append(tail)\n\t\tt = Time.get_ticks_usec()\n\t\tvar recovered: Array = values.slice(0,0)\n\t\tvar segment_bytes: int = 0\n\t\tfor segment in _probe_segments[key]:\n\t\t\tsegment_bytes += segment.size()\n\t\t\tvar decoded: Variant = bytes_to_var(segment)\n\t\t\tif not decoded is Array:\n\t\t\t\treturn false\n\t\t\trecovered.append_array(decoded)\n\t\tvar reconstruct_us: int = Time.get_ticks_usec()-t\n\t\tt = Time.get_ticks_usec()\n\t\tvar recovered_bytes: PackedByteArray = var_to_bytes(recovered)\n\t\tvar verify_us: int = Time.get_ticks_usec()-t\n\t\tif recovered_bytes != complete:\n\t\t\treturn false\n\t\t_probe_previous[key] = complete\n\t\t_probe_counts[key] = values.size()\n\t\thistories[key] = {\"rows\":values.size(),\"new_rows\":values.size()-count,\"bytes\":complete.size(),\"new_bytes\":tail.size(),\"segment_bytes\":segment_bytes,\"full_us\":full_us,\"prefix_validation_us\":prefix_us,\"append_us\":append_us,\"reconstruct_us\":reconstruct_us,\"verify_us\":verify_us,\"prefix_equal\":prefix_equal,\"byte_equal\":true}\n\tprint(\"APEX_HISTORY_ATTRIBUTION \",JSON.stringify({\"tick\":tick,\"state_bytes\":whole.size(),\"groups\":groups,\"telemetry_fields\":fields,\"histories\":histories}))\n\treturn true\n"+b))
+          p.write_text(s.replace(b,"\n# Disposable experiment, not archived fields.\nvar _probe_rows: Array[Dictionary] = []\nvar _probe_chunks: Array[Dictionary] = []\nvar _probe_chunk_bytes: int = 0\n\nfunc _probe_prefix_same(values: Array, previous: Array) -> bool:\n\tif values.size()<previous.size():\n\t\treturn false\n\tfor i in range(previous.size()):\n\t\tif not values[i].is_read_only() or not is_same(values[i],previous[i]):\n\t\t\treturn false\n\treturn true\n\nfunc _probe_borrowed_state() -> Dictionary:\n\tvar state: Dictionary = {\"schema\":Codec.SCHEMA,\"engine\":Codec.fields(race,Codec.EXCLUDED,false),\"rng\":{\"seed\":race.rng.seed,\"state\":race.rng.state}}\n\tfor child in Codec.CHILDREN:\n\t\tstate[child]=Codec.fields(race.get(child),[],false)\n\treturn state\n\nfunc _probe_history_attribution() -> bool:\n\tvar values: Array = race.telemetry.position_history\n\tif not values.is_typed() or values.get_typed_builtin()!=TYPE_DICTIONARY or values.size()>20000:\n\t\treturn false\n\tvar t: int = Time.get_ticks_usec()\n\tvar full_raw: PackedByteArray = var_to_bytes(_probe_borrowed_state())\n\tvar full_packed: PackedByteArray = full_raw.compress(CHECKPOINT_CODEC)\n\tvar control_us: int = Time.get_ticks_usec()-t\n\tif full_packed.is_empty():\n\t\treturn false\n\tt=Time.get_ticks_usec()\n\tvar old_count: int = _probe_rows.size()\n\tif not _probe_prefix_same(values,_probe_rows):\n\t\treturn false\n\tfor i in range(old_count,values.size()):\n\t\tif not values[i].is_read_only():\n\t\t\treturn false\n\tvar guard_us: int = Time.get_ticks_usec()-t\n\tt=Time.get_ticks_usec()\n\tvar tail: Array = values.slice(old_count)\n\tvar tail_raw: PackedByteArray = var_to_bytes(tail)\n\tvar tail_packed: PackedByteArray = tail_raw.compress(CHECKPOINT_CODEC)\n\tif tail_packed.is_empty():\n\t\treturn false\n\t_probe_chunks.append({\"count\":tail.size(),\"raw_size\":tail_raw.size(),\"packed\":tail_packed})\n\t_probe_rows.append_array(tail)\n\t_probe_chunk_bytes+=tail_packed.size()\n\tvar append_us: int = Time.get_ticks_usec()-t\n\tt=Time.get_ticks_usec()\n\tvar dynamic: Dictionary = _probe_borrowed_state()\n\tdynamic.telemetry.position_history=values.slice(0,0)\n\tvar dynamic_raw: PackedByteArray = var_to_bytes(dynamic)\n\tvar dynamic_packed: PackedByteArray = dynamic_raw.compress(CHECKPOINT_CODEC)\n\tvar dynamic_us: int = Time.get_ticks_usec()-t\n\tif dynamic_packed.is_empty():\n\t\treturn false\n\tt=Time.get_ticks_usec()\n\tvar recovered: Variant = bytes_to_var(dynamic_packed.decompress(dynamic_raw.size(),CHECKPOINT_CODEC))\n\tif not recovered is Dictionary:\n\t\treturn false\n\tvar history: Array = recovered.telemetry.position_history\n\tfor chunk in _probe_chunks:\n\t\tvar chunk_raw: PackedByteArray = chunk.packed.decompress(int(chunk.raw_size),CHECKPOINT_CODEC)\n\t\tvar decoded: Variant = bytes_to_var(chunk_raw)\n\t\tif not decoded is Array or decoded.size()!=int(chunk.count):\n\t\t\treturn false\n\t\thistory.append_array(decoded)\n\tvar restore_us: int = Time.get_ticks_usec()-t\n\tt=Time.get_ticks_usec()\n\tvar restored_raw: PackedByteArray = var_to_bytes(recovered)\n\tvar verify_us: int = Time.get_ticks_usec()-t\n\tif restored_raw!=full_raw or restored_raw!=var_to_bytes(_checkpoint_state(checkpoints[-1])):\n\t\treturn false\n\tvar replaced: Array = values.duplicate()\n\tif replaced.is_empty():\n\t\treturn false\n\tvar alternate: Dictionary = replaced[0].duplicate(true)\n\talternate.make_read_only()\n\treplaced[0]=alternate\n\tif _probe_prefix_same(replaced,_probe_rows) or _probe_prefix_same(values.slice(0,values.size()-1),_probe_rows):\n\t\treturn false\n\tprint(\"APEX_POSITION_SEGMENT \",JSON.stringify({\"tick\":tick,\"rows\":values.size(),\"new_rows\":tail.size(),\"control_us\":control_us,\"guard_us\":guard_us,\"append_us\":append_us,\"dynamic_us\":dynamic_us,\"candidate_us\":guard_us+append_us+dynamic_us,\"restore_us\":restore_us,\"verify_us\":verify_us,\"full_raw_bytes\":full_raw.size(),\"full_packed_bytes\":full_packed.size(),\"dynamic_packed_bytes\":dynamic_packed.size(),\"new_segment_bytes\":tail_packed.size(),\"all_segment_bytes\":_probe_chunk_bytes,\"byte_equal\":true,\"negative_controls\":true}))\n\treturn true\n"+b))
           h=(pathlib.Path(os.environ["GITHUB_WORKSPACE"])/"hub/benchmarks/full_race_monza.gd").read_text()
           c="\t\tif smoke:\n"
           assert h.count(c)==1
@@ -80,36 +87,39 @@ jobs:
           def read(m):
               return [json.loads(l[len(m):]) for l in lines if l.startswith(m)]
           trace=read("APEX_HISTORY_TRACE ")
-          rows=read("APEX_HISTORY_ATTRIBUTION ")
+          rows=read("APEX_POSITION_SEGMENT ")
           assert len(trace)==1 and [r["tick"] for r in rows]==list(range(300,3001,300))
           r=trace[0]
           assert 3000<=r["ticks"]<=3015 and len(r["hashes"])==r["ticks"]
           assert all(r[k]==baseline[k] for k in ("initial_hash","command_hash"))
           assert r["hashes"]==baseline["hashes"][:r["ticks"]]
           assert r["anchors"]==[0,600,1200,1500,1800,2100,2400,2700,3000]
-          names={"sector_history","lap_history","position_history","event_history","pit_history","weather_history"}
-          previous={k:0 for k in names}
+          previous=0
           for row in rows:
-              assert set(row["histories"])==names and row["state_bytes"]>0
-              assert set(row["groups"])=={"schema","engine","rng","weather","track_dynamics","telemetry"}
-              for k,x in row["histories"].items():
-                  assert x["prefix_equal"] is True and x["byte_equal"] is True and x["rows"]>=previous[k] and x["new_rows"]==x["rows"]-previous[k]
-                  assert x["bytes"]==row["telemetry_fields"][k]
-                  assert all(type(x[q]) is int and x[q]>=0 for q in ("full_us","append_us","prefix_validation_us","reconstruct_us","verify_us","bytes","new_bytes","segment_bytes"))
-                  previous[k]=x["rows"]
-          report={"schema":1,"game_sha":"e15efce341fb417a499a97a4d7eba77891f6f152","ticks":r["ticks"],"first_divergence":None,"rows":rows,"scope":"public hosted dry Monza; individual encoded group sizes include headers, not additive exact attribution; prefix immutability observed only at sampled checkpoints; validation overhead separate","production_changed":False,"full_race":False}
-          out=t/"history-attribution-public"
+              assert row["byte_equal"] is True and row["negative_controls"] is True
+              assert row["rows"]>previous and row["new_rows"]==row["rows"]-previous
+              assert row["candidate_us"]==sum(row[k] for k in ("guard_us","append_us","dynamic_us"))
+              assert all(type(row[k]) is int and row[k]>=0 for k in ("control_us","guard_us","append_us","dynamic_us","restore_us","verify_us"))
+              assert all(type(row[k]) is int and row[k]>0 for k in ("full_raw_bytes","full_packed_bytes","dynamic_packed_bytes","new_segment_bytes","all_segment_bytes"))
+              previous=row["rows"]
+          assert previous==1440
+          total_control=sum(x["control_us"] for x in rows)
+          total_candidate=sum(x["candidate_us"] for x in rows)
+          assert total_control>0 and total_candidate>0
+          report={"schema":1,"game_sha":"e15efce341fb417a499a97a4d7eba77891f6f152","ticks":r["ticks"],"first_divergence":None,"rows":rows,"total_control_us":total_control,"total_candidate_us":total_candidate,"relative_reduction":1-total_candidate/total_control,"scope":"public hosted dry Monza; measured encode path only, excludes freeze and validation costs, not production storage/seek/FPS","production_changed":False,"full_race":False}
+          out=t/"position-segment-public"
           out.mkdir()
           (out/"report.json").write_text(json.dumps(report,indent=2))
-          print("APEX_HISTORY_ATTRIBUTION_OBSERVED",json.dumps({"ticks":r["ticks"],"first_divergence":None,"comparisons":len(rows)*len(names),"first":rows[0],"last":rows[-1]}))
+          print("APEX_POSITION_SEGMENT_OBSERVED",json.dumps(report))
           PY
           cp "$RUNNER_TEMP/history-original.gd" "$src"
+          cp "$RUNNER_TEMP/telemetry-original.gd" "$telemetry"
           trap - EXIT
           git diff --exit-code HEAD --
           test -z "$(git status --porcelain --untracked-files=no)"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: monza-history-attribution-3000
-          path: ${{ runner.temp }}/history-attribution-public/
+          name: monza-position-segment-3000
+          path: ${{ runner.temp }}/position-segment-public/
           retention-days: 7
           if-no-files-found: error
