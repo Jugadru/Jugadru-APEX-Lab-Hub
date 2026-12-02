@@ -985,3 +985,68 @@ jobs:
           path: ${{ runner.temp }}/checkpoint-borrowed-public/
           retention-days: 7
           if-no-files-found: error
+      - name: Checkout exact periodic encoding candidate
+        if: github.head_ref == 'feature/hardware-benchmark-suite-3-2-5' || github.ref == 'refs/heads/feature/hardware-benchmark-suite-3-2-5'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Jugadru/APEX-Simulation
+          ref: d89cf6efad5436d3a2f306bb4aef474fd5fad303
+          path: encoding-candidate
+          persist-credentials: false
+      - name: Validate exact encoding candidate with wet replay regression and dry official trace
+        if: github.head_ref == 'feature/hardware-benchmark-suite-3-2-5' || github.ref == 'refs/heads/feature/hardware-benchmark-suite-3-2-5'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/encoding-candidate"
+          test "$(git rev-parse HEAD)" = d89cf6efad5436d3a2f306bb4aef474fd5fad303
+          test -z "$(git status --porcelain --untracked-files=no)"
+          export XDG_DATA_HOME="$RUNNER_TEMP/encoding-data"
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/encoding-config"
+          export XDG_CACHE_HOME="$RUNNER_TEMP/encoding-cache"
+          mkdir -m 700 "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
+          godot --version | grep -F '4.7.2.stable.official.ed1daf0bf'
+          timeout 240s godot --headless --single-threaded-scene --path . --import > "$RUNNER_TEMP/encoding-import.log" 2>&1 || { tail -n 100 "$RUNNER_TEMP/encoding-import.log"; exit 1; }
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:)' "$RUNNER_TEMP/encoding-import.log"; then tail -n 100 "$RUNNER_TEMP/encoding-import.log"; exit 1; fi
+          APEX_FAST_LAB=1 bash tools/apex_ci_isolated_test.sh replay_0660_test.gd > "$RUNNER_TEMP/encoding-replay.log" 2>&1 || { tail -n 100 "$RUNNER_TEMP/encoding-replay.log"; exit 1; }
+          tail -n 30 "$RUNNER_TEMP/encoding-replay.log"
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:)' "$RUNNER_TEMP/encoding-replay.log"; then exit 1; fi
+          grep -Fx CHECKPOINT_ENCODING_047_PASS "$RUNNER_TEMP/encoding-replay.log"
+          grep -F 'REPLAY_UNIT_PASS ' "$RUNNER_TEMP/encoding-replay.log"
+          python3 - <<'PY'
+          import os,pathlib
+          tmp=pathlib.Path(os.environ["RUNNER_TEMP"])
+          src=pathlib.Path(os.environ["GITHUB_WORKSPACE"])/"hub/benchmarks/full_race_monza.gd"
+          source=src.read_text()
+          anchor="\t\tif smoke:\n"
+          assert source.count(anchor)==1
+          with (tmp/"encoding3000.gd").open("x") as out:
+              out.write(source.replace(anchor,"\t\tif session.tick >= 3000:\n\t\t\thost.set_process(false)\n\t\t\tactive=false\n\t\t\tif session.hashes.size()!=session.tick or session.cursor!=2:\n\t\t\t\tfail(\"candidate trace coverage\")\n\t\t\t\treturn\n\t\t\tvar anchors: Array=[]\n\t\t\tfor cp in session.checkpoints:\n\t\t\t\tanchors.append(int(cp.tick))\n\t\t\tvar replay = session.get_script().new()\n\t\t\tif not replay.load_data(session.export_data()):\n\t\t\t\tfail(\"candidate replay import\")\n\t\t\t\treturn\n\t\t\tfor target in [599,601,1199,1201,2999,3000,121,3000]:\n\t\t\t\tif not replay.seek(target) or Codec.sporting_hash(replay.race,replay.policy)!=session.hashes[target-1]:\n\t\t\t\t\tfail(\"candidate replay seek \"+str(target))\n\t\t\t\t\treturn\n\t\t\tprint(\"APEX_ENCODING_CANDIDATE_3000 \",JSON.stringify({\"ticks\":session.tick,\"initial_hash\":initial_hash,\"command_hash\":command_hash,\"hashes\":Array(session.hashes),\"anchors\":anchors,\"seeks\":8}))\n\t\t\tquit(0)\n\t\t\treturn\n"+anchor))
+          PY
+          script="$RUNNER_TEMP/encoding3000.gd"
+          timeout 30s godot --headless --path . --check-only --script "$script" > "$RUNNER_TEMP/encoding-parse.log" 2>&1 || { cat "$RUNNER_TEMP/encoding-parse.log"; exit 1; }
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:)' "$RUNNER_TEMP/encoding-parse.log"; then cat "$RUNNER_TEMP/encoding-parse.log"; exit 1; fi
+          export APEX_FULL_RACE_MODE=headless APEX_FULL_RACE_APPROVED=1
+          timeout --kill-after=5s 240s godot --headless --path . --script "$script" > "$RUNNER_TEMP/encoding3000.log" 2>&1 || { tail -n 30 "$RUNNER_TEMP/encoding3000.log"; exit 1; }
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:|APEX_FULL_RACE_BLOCKED)' "$RUNNER_TEMP/encoding3000.log"; then tail -n 30 "$RUNNER_TEMP/encoding3000.log"; exit 1; fi
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,zipfile
+          t=pathlib.Path(os.environ["RUNNER_TEMP"])
+          with zipfile.ZipFile(t/"extended-baseline.zip") as z:
+              assert z.namelist()==["trace.json"] and z.getinfo("trace.json").file_size<=8000000
+              baseline=json.loads(z.read("trace.json"))
+          payload=dict(baseline)
+          claimed=payload.pop("report_sha256")
+          assert hashlib.sha256(json.dumps(payload,sort_keys=True,ensure_ascii=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()==claimed=="5c1172f618432effaa74ac96a2a5d3250a738472276dbe04b19eb6546d62ef84"
+          marker="APEX_ENCODING_CANDIDATE_3000 "
+          rows=[json.loads(l[len(marker):]) for l in (t/"encoding3000.log").read_text().splitlines() if l.startswith(marker)]
+          assert len(rows)==1
+          r=rows[0]
+          assert 3000<=r["ticks"]<=3015 and len(r["hashes"])==r["ticks"]
+          assert all(r[k]==baseline[k] for k in ("initial_hash","command_hash"))
+          assert r["hashes"]==baseline["hashes"][:r["ticks"]]
+          assert r["anchors"]==[0,600,1200,1500,1800,2100,2400,2700,3000] and r["seeks"]==8
+          print("APEX_ENCODING_CANDIDATE_OBSERVED",json.dumps({"game_sha":"d89cf6efad5436d3a2f306bb4aef474fd5fad303","ticks":r["ticks"],"first_divergence":None,"anchors":r["anchors"],"seeks":8,"wet_replay":"PASS","full_race":False,"game_fast":"separate"}))
+          PY
+          git diff --exit-code HEAD --
+          test -z "$(git status --porcelain --untracked-files=no)"
