@@ -544,6 +544,65 @@ jobs:
           path: ${{ runner.temp }}/probe121-public/
           retention-days: 7
           if-no-files-found: error
+      - name: Inventory exact public sporting profiles for all 20 official tracks
+        if: github.head_ref == 'feature/hardware-benchmark-suite-3-2-5' || github.ref == 'refs/heads/feature/hardware-benchmark-suite-3-2-5'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/race-game"
+          test "$(git rev-parse HEAD)" = e15efce341fb417a499a97a4d7eba77891f6f152
+          test -z "$(git status --porcelain --untracked-files=no)"
+          export APEX_GEOMETRY_CATALOG="$RUNNER_TEMP/geometry-catalog-public"
+          export XDG_DATA_HOME="$RUNNER_TEMP/catalog-data"
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/catalog-config"
+          export XDG_CACHE_HOME="$RUNNER_TEMP/catalog-cache"
+          mkdir -m 700 "$APEX_GEOMETRY_CATALOG" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
+          python3 - <<'PY'
+          import os,pathlib
+          p=pathlib.Path(os.environ["RUNNER_TEMP"])/"geometry_catalog.gd"
+          with p.open("x") as f:
+              f.write("extends SceneTree\nconst Line = preload(\"res://scripts/core/race_racing_line_091710.gd\")\nconst Codec = preload(\"res://scripts/core/race_state_codec_0660.gd\")\nconst CODES = [\"AUS\",\"MAL\",\"CHN\",\"BHR\",\"ESP\",\"MON\",\"CAN\",\"EUR\",\"GBR\",\"GER\",\"HUN\",\"BEL\",\"ITA\",\"SIN\",\"JPN\",\"KOR\",\"IND\",\"UAE\",\"USA\",\"BRA\"]\n\nfunc _initialize() -> void:\n\tcall_deferred(\"run\")\n\nfunc blocked(message: String) -> void:\n\tprinterr(\"APEX_GEOMETRY_CATALOG_BLOCKED \",message)\n\tquit(2)\n\nfunc run() -> void:\n\tvar data: Variant = JSON.parse_string(FileAccess.get_file_as_string(\"res://data/season_2012.json\"))\n\tvar target := OS.get_environment(\"APEX_GEOMETRY_CATALOG\")\n\tif not data is Dictionary or not data.get(\"tracks\") is Array or data.tracks.size()!=CODES.size() or target.is_empty():\n\t\tblocked(\"season or output\")\n\t\treturn\n\tvar entries: Array = []\n\tvar seen: Dictionary = {}\n\tfor track in data.tracks:\n\t\tvar code: String = str(track.get(\"code\",\"\"))\n\t\tif code not in CODES or seen.has(code):\n\t\t\tblocked(\"track identity\")\n\t\t\treturn\n\t\tseen[code]=true\n\t\tvar profile: Dictionary = Line.build(track)\n\t\tif not profile.has_all([\"corners\",\"lanes\",\"loads\",\"mean\"]) or profile.lanes.size()!=Line.SAMPLES or profile.loads.size()!=Line.SAMPLES or not is_finite(float(profile.mean)):\n\t\t\tblocked(\"profile shape \"+code)\n\t\t\treturn\n\t\tfor i in range(Line.SAMPLES):\n\t\t\tif not is_finite(float(profile.lanes[i])) or not is_finite(float(profile.loads[i])):\n\t\t\t\tblocked(\"nonfinite profile \"+code)\n\t\t\t\treturn\n\t\tvar digest: String = Codec.digest(profile)\n\t\tvar raw := var_to_bytes(profile)\n\t\tif raw.is_empty() or raw.size()>65536 or Codec.digest(Line.build(track))!=digest or Codec.digest(bytes_to_var(raw))!=digest:\n\t\t\tblocked(\"repeat or round trip \"+code)\n\t\t\treturn\n\t\tif code==\"ITA\" and digest!=\"19973693316d3a3f131efcb3ca57cd46ec6b68d9dfb616a3245572c45c969429\":\n\t\t\tblocked(\"Monza reference\")\n\t\t\treturn\n\t\tvar file_path: String = target.path_join(code+\".bin\")\n\t\tif FileAccess.file_exists(file_path):\n\t\t\tblocked(\"existing output\")\n\t\t\treturn\n\t\tvar file := FileAccess.open(file_path,FileAccess.WRITE)\n\t\tif file==null:\n\t\t\tblocked(\"write \"+code)\n\t\t\treturn\n\t\tfile.store_buffer(raw)\n\t\tfile.close()\n\t\tentries.append({\"track\":code,\"points_sha256\":Codec.digest(track.points),\"profile_sha256\":digest,\"bytes\":raw.size(),\"samples\":Line.SAMPLES,\"corners\":profile.corners.size()})\n\tprint(\"APEX_GEOMETRY_CATALOG \",JSON.stringify(entries))\n\tquit(0)\n")
+          PY
+          script="$RUNNER_TEMP/geometry_catalog.gd"
+          timeout 30s godot --headless --path . --check-only --script "$script" > "$RUNNER_TEMP/catalog-parse.log" 2>&1 || { cat "$RUNNER_TEMP/catalog-parse.log"; exit 1; }
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:)' "$RUNNER_TEMP/catalog-parse.log"; then cat "$RUNNER_TEMP/catalog-parse.log"; exit 1; fi
+          timeout --kill-after=5s 60s godot --headless --path . --script "$script" > "$RUNNER_TEMP/catalog.log" 2>&1 || { cat "$RUNNER_TEMP/catalog.log"; exit 1; }
+          cat "$RUNNER_TEMP/catalog.log"
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:|APEX_GEOMETRY_CATALOG_BLOCKED)' "$RUNNER_TEMP/catalog.log"; then exit 1; fi
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,re
+          root=pathlib.Path(os.environ["APEX_GEOMETRY_CATALOG"])
+          log=pathlib.Path(os.environ["RUNNER_TEMP"])/"catalog.log"
+          marker="APEX_GEOMETRY_CATALOG "
+          rows=[json.loads(line[len(marker):]) for line in log.read_text().splitlines() if line.startswith(marker)]
+          assert len(rows)==1 and len(rows[0])==20
+          entries=rows[0]
+          season=pathlib.Path("data/season_2012.json")
+          assert [x["track"] for x in entries]==[t["code"] for t in json.loads(season.read_bytes())["tracks"]]
+          assert len({x["track"] for x in entries})==20
+          for x in entries:
+              assert re.fullmatch(r"[A-Z]{3}",x["track"]) and re.fullmatch(r"[a-f0-9]{64}",x["points_sha256"])
+              raw=(root/(x["track"]+".bin")).read_bytes()
+              assert 0<len(raw)==x["bytes"]<=65536 and hashlib.sha256(raw).hexdigest()==x["profile_sha256"]
+              assert x["samples"]==256 and x["corners"]>=0
+          assert len(list(root.iterdir()))==20
+          monza=next(x for x in entries if x["track"]=="ITA")
+          assert monza["profile_sha256"]=="19973693316d3a3f131efcb3ca57cd46ec6b68d9dfb616a3245572c45c969429"
+          manifest={"schema":1,"game_sha":"e15efce341fb417a499a97a4d7eba77891f6f152","season_sha256":hashlib.sha256(season.read_bytes()).hexdigest(),"profiles":entries,"race_tested":False,"purpose":"diagnostic catalog only"}
+          with (root/"manifest.json").open("x") as out:
+              json.dump(manifest,out,indent=2)
+          print("APEX_GEOMETRY_CATALOG_EXPORT_PASS",len(entries),sum(x["bytes"] for x in entries))
+          PY
+          git diff --exit-code HEAD --
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Retain public geometry catalog diagnostic
+        if: github.head_ref == 'feature/hardware-benchmark-suite-3-2-5' || github.ref == 'refs/heads/feature/hardware-benchmark-suite-3-2-5'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: sporting-geometry-catalog-047
+          path: ${{ runner.temp }}/geometry-catalog-public/
+          retention-days: 7
+          if-no-files-found: error
       - name: Prepare explicit rootless Mesa Vulkan runtime
         shell: bash
         run: bash "$GITHUB_WORKSPACE/hub/tools/prepare_ci_lavapipe.sh"
