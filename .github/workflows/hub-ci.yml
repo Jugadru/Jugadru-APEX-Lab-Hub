@@ -1013,6 +1013,26 @@ jobs:
           if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:)' "$RUNNER_TEMP/encoding-replay.log"; then exit 1; fi
           grep -Fx CHECKPOINT_ENCODING_047_PASS "$RUNNER_TEMP/encoding-replay.log"
           grep -F 'REPLAY_UNIT_PASS ' "$RUNNER_TEMP/encoding-replay.log"
+          # The legacy regression writes its public fixture report into a tracked
+          # path. Verify that this is the ONLY modified tracked file, validate
+          # and retain the generated report privately in runner temp, then
+          # restore exactly that original file. Keep the final clean-tree gate.
+          python3 - <<'PY'
+          import json,os,pathlib,subprocess
+          report=pathlib.Path("qa/replay_0660/unit.json")
+          changed=subprocess.check_output(["git","diff","--name-only","-z","HEAD","--"]).split(b"\x00")
+          assert {x.decode() for x in changed if x}=={report.as_posix()}
+          row=json.loads(report.read_text())
+          assert row["pass"] is True and row["ticks"]==200
+          assert row["speeds"]==[1,2,5,10,16,32]
+          assert row["checkpoint_bytes"]>0 and row["replay_bytes"]>0
+          tmp=pathlib.Path(os.environ["RUNNER_TEMP"])/"encoding-wet-unit.json"
+          with tmp.open("xb") as out:
+              out.write(report.read_bytes())
+          report.write_bytes(subprocess.check_output(["git","show","HEAD:"+report.as_posix()]))
+          PY
+          git diff --exit-code HEAD --
+          test -z "$(git status --porcelain --untracked-files=no)"
           python3 - <<'PY'
           import os,pathlib
           tmp=pathlib.Path(os.environ["RUNNER_TEMP"])
