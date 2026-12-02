@@ -1,5 +1,66 @@
 # Changelog
 
+## Unreleased — 3.2.5 candidate integrity repair
+
+- Validate complete bounded RGB8 PNG stream, CRCs and exact fixture geometry; reject fabricated headers.
+- Persist sanitized failed/blocked suite attempts and bind receipts to checkout/script provenance.
+- Distinguish visible CPU quotas, topology and DRM devices; tolerate partial NVIDIA counters and reject ambiguous adapter matching.
+- Whole-device GPU observations no longer certify process-specific physical GPU performance.
+- Isolate CPU worker with hard wall deadline and address-space limit; warm-up, dispersion and optional bounded synthetic workloads.
+- Expose explicit reviewed GLB/Factory binding for Godot and GPU stage; reverify renderer, fixture and asset evidence.
+- Observe local runtime PID memory, first stdout and optional prompt/offload declarations without asserting real model or GPU proof.
+- Add optional native address-space ceilings and durable interrupted-attempt journal/recovery without replay.
+- Add optional small registry-volume I/O measurement and recognized CPU thermal observation; bind component hashes.
+- Native physical validation still pending.
+
+- Add standalone read-only cgroup membership, scheduler and visible ancestor counter diagnostics; enforcement remains NOT_VERIFIED.
+
+- Bind new local inference observations to actual input prompt bytes, context and adapter file digests without changing historical receipts.
+
+- Optionally reverify advisory context against original private memory and source projections; preserve independent semantic review and historical receipts.
+
+- Represent reviewed undelegated department plans as explicit NOT_RUN planning metadata, distinct from completed domain evidence; retain prior records and controller semantics.
+
+- Add read-only five-outcome paired prompt review with exact context, runtime, model, adapter and source evidence checks; no automatic semantic certification.
+
+- Add optional bounded b9190 sampler trace patch and private receipt validation; runtime observations remain independently unverified.
+
+- Reuse verified cgroup membership for admission, report visible CPU/RAM/swap/task bounds and fail closed on known finite RAM cap without usage.
+
+- Add opt-in bounded CPU quota/throttling experiment in an already approved exclusive cgroup leaf; default NOT_RUN, no cgroup writes.
+
+- Add external full Monza UI benchmark candidate and paired full sporting-hash/frame-interval review; native execution remains pending.
+
+- Add full Monza schema-2 per-process memory and presentation handoff observations; preserve legacy receipt review without equating policies.
+
+- Add bounded native import/parse and short real-game harness smoke at the pinned Monza revision in the existing hosted workflow; no full-race evidence from smoke.
+
+- Extend pinned native smoke with explicit Forward+ software rendering, real world draw coverage and paired eight-tick sporting prefix; no physical or full-distance certification.
+
+- Repair hosted software rendering preflight by provisioning rootless Mesa Vulkan dependencies with explicit manifest and diagnostic logs; preserve all rendering and sporting assertions.
+
+- Add bounded opt-in private full-race GPU observation and exact PID/start-tick/race-window attribution using existing NVIDIA pmon helpers.
+
+- Run an explicitly scoped hosted full-distance Monza headless baseline, requiring actual 53-lap finish and validated classification; retain sanitized public sporting trace only.
+
+- Pin the observed full-distance Monza public trace to its exact hosted report digest and compare private render receipts with independent telemetry gates.
+
+- Verify and retain the existing public Monza sporting archive with exact ZIP and report digests, without rerunning the race.
+
+- Record failure-only native presentation guard diagnostics without changing the race or weakening the existing guard.
+
+- Pin the next Monza reference to official playable v0.7.3.1, preserve the historical trace and require full sporting equivalence; retain safe receipt failure diagnostics.
+
+## 3.2.5 — Hardware benchmark suite (3.2.0–3.2.5)
+
+- 3.2.0: Linux hardware baseline, CPU affinity/RAM/cgroup/NVIDIA observation.
+- 3.2.1: repeated deterministic CPU PBKDF2 workload with one/two workers.
+- 3.2.2: physical NVIDIA render observation using the existing isolated Godot benchmark; no software or headless substitution.
+- 3.2.3: fixed Blender 5.3 CPU Cycles scene, geometry and PNG evidence.
+- 3.2.4: verified Godot headless/software/render benchmark reuse, frame percentiles and process metrics.
+- 3.2.5: approved local AI inference measurement, existing admission and one-shot lifecycle, optional runtime-reported token timing.
+- Unified private report registry, per-stage receipts and bounded execution; actual physical measurements are separate from hosted CI.
+
 ## 3.1.9 — External AI Integration Audit
 
 - Read-only single-transaction audit of a reviewed three-provider collaboration, delegation/bridge/Builder histories, response validation, local resource receipt and optional declared memory. Distinguish contractual integrity from operational readiness; physical GPU and real model tests remain NOT_RUN.

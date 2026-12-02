@@ -15,7 +15,8 @@ from . import dashboard, departments, gateway as g, mission, orchestrator as o, 
 from .registry import Registry, encode, ident, now, MAX_SNAPSHOT
 
 MAX_ENTRIES=2048
-TABLES={"department":"department_plans","mission":"missions","research":"research_cases"}
+TABLES={"department":"department_plans","department_plan":"department_plans","mission":"missions","research":"research_cases"}
+PLAN_SCOPE="Reviewed undelegated department plan only; no execution or result"
 NOTE_KINDS={"decision","lesson","algorithm","asset_reference"}
 TAG=re.compile(r"[a-z][a-z0-9_-]{0,39}\Z")
 HASH=re.compile(r"[0-9a-f]{64}\Z")
@@ -59,7 +60,28 @@ def project(kind,source,sid):
         db.execute("BEGIN")
         o.require(db.execute("PRAGMA user_version").fetchone()[0]==1,"Unsupported registry version")
         row=stored(db,TABLES[kind],sid)
-        if kind=="department":
+        if kind=="department_plan":
+            # NOT_RUN records verify a plan, never an executed domain result.
+            p=row["plan"]
+            o.require(row["state"]=="REVIEWED" and row["plan_sha256"]==g.sha_json(p)
+                      and departments.plan(row["request"])==p
+                      and row.get("gateway_id") is None and "observation" not in row
+                      and row["merge_authorized"] is False and p["execution_authorized"] is False
+                      and set(row["reviews"])==set(p["reviewers"])
+                      and all(v["decision"]=="accept" and v["plan_sha256"]==row["plan_sha256"]
+                              for v in row["reviews"].values()),"Reviewed undelegated plan required")
+            link=db.execute("SELECT gateway_id FROM department_plans WHERE id=?",(sid,)).fetchone()
+            events=db.execute("SELECT seq,action,snapshot FROM department_events WHERE id=? ORDER BY seq",(sid,)).fetchall()
+            o.require(link["gateway_id"] is None and len(events)==1+len(p["reviewers"])
+                      and [x["seq"] for x in events]==list(range(1,len(events)+1))
+                      and [x["action"] for x in events]==["propose"]+["review"]*len(p["reviewers"])
+                      and dashboard.unpack(events[-1]["snapshot"])==row,
+                      "Plan history does not establish an undelegated state")
+            owners=sorted({t["department"] for t in p["delegation"]["tasks"]})
+            payload={"outcome":"NOT_RUN","revisions":revisions(p["delegation"]["targets"]),
+                     "plan_sha256":row["plan_sha256"],"planned_tasks":len(p["delegation"]["tasks"]),
+                     "verification_scope":PLAN_SCOPE,"execution_evidence":"NOT_RUN"}
+        elif kind=="department":
             o.require(row["state"]=="OBSERVED" and row["plan_sha256"]==g.sha_json(row["plan"]),"Observed exact plan required")
             case=stored(db,"gateway_cases",row["gateway_id"])
             obs=departments.observed(SimpleNamespace(root=root),case,row["plan"])

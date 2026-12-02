@@ -1,0 +1,45 @@
+diff --git a/tools/completion/completion.cpp b/tools/completion/completion.cpp
+--- a/tools/completion/completion.cpp
++++ b/tools/completion/completion.cpp
+@@ -8,5 +8,6 @@
+ 
+ #include <clocale>
+ #include <cstdio>
++#include <cstdlib>
+ #include <cstring>
+ #include <ctime>
+@@ -549,5 +550,10 @@
+ 
+     int n_past             = 0;
+     int n_remain           = params.n_predict;
++    // APEX opt-in bounded trace, independent of displayed output tokens.
++    const char * apex_trace_env = std::getenv("APEX_SAMPLE_TRACE_V1");
++    const bool apex_trace = apex_trace_env && std::strcmp(apex_trace_env, "1") == 0;
++    std::vector<llama_token> apex_ids;
++    std::vector<bool> apex_eog;
+     int n_consumed         = 0;
+     int n_session_consumed = 0;
+@@ -713,5 +719,9 @@
+         if ((int) embd_inp.size() <= n_consumed && !is_interacting) {
+ 
+             const llama_token id = common_sampler_sample(smpl, ctx, -1);
++            if (apex_trace && apex_ids.size() < 257) {
++                apex_ids.push_back(id);
++                apex_eog.push_back(llama_vocab_is_eog(vocab, id));
++            }
+ 
+             common_sampler_accept(smpl, id, /* accept_grammar= */ true);
+@@ -993,5 +1003,13 @@
+ 
+     LOG("\n\n");
+     common_perf_print(ctx, smpl);
++    if (apex_trace) {
++        std::ostringstream trace;
++        trace << "APEX_SAMPLE_TRACE_V1 " << llama_vocab_n_tokens(vocab) << " " << apex_ids.size();
++        for (size_t i = 0; i < apex_ids.size(); ++i) {
++            trace << " " << apex_ids[i] << ":" << (apex_eog[i] ? 1 : 0);
++        }
++        std::fprintf(stderr, "\n%s\n", trace.str().c_str());
++    }
+ 
+     llama_backend_free();

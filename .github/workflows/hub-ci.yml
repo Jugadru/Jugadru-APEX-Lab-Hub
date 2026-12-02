@@ -112,6 +112,12 @@ jobs:
           c=g.propose_ci(46045078465,"0b145f971b29fd78f0748e1a1fe5fc4a14a7a346","main")
           g.approve(c["id"],c["plan_sha256"],"Read only hosted CI proof")
           receipt=g.run(c["id"],c["plan_sha256"],[])
+          if receipt["state"]!="PASS":
+              # Do not print unrestricted exception text or credentials.
+              import re
+              reason=receipt.get("reason","")
+              safe=reason if re.fullmatch(r"ValueError: (GitHub API HTTP [0-9]{3}|GitHub API unavailable|CI run identity mismatch|CI job identity mismatch|Incomplete job listing|Required CI job missing or ambiguous|Invalid CI attempt|Missing CI steps|Ambiguous required step|CI API response too large|APEX_CI_READ_TOKEN required)",reason) else "unclassified receipt failure"
+              print("APEX_HISTORICAL_RECEIPT_BLOCKED",receipt["state"],safe)
           assert receipt["state"]=="PASS"
           assert Gateway(root/"gateway-state").get(p["id"])==result
           (root/"hub-smoke/gateway.json").write_text(json.dumps({"dag":result,"ci":receipt,"history":g.history(p["id"])},indent=2))
@@ -351,6 +357,15 @@ jobs:
       - name: Run real isolated Godot benchmark
         working-directory: hub
         run: xvfb-run -a -s "-screen 0 1920x1080x24" python3 -B -m tests_benchmark_smoke
+      - name: Run hardware baseline and CPU benchmark smoke
+        working-directory: hub
+        run: python3 -B -m tests_hardware_benchmark_smoke cpu
+      - name: Run Blender benchmark contract smoke
+        working-directory: hub
+        run: python3 -B -m tests_hardware_benchmark_smoke blender
+      - name: Run GPU Godot and local AI benchmark evidence smoke
+        working-directory: hub
+        run: python3 -B -m tests_hardware_benchmark_smoke integrations
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: Jugadru/APEX-Foundation
@@ -386,3 +401,672 @@ jobs:
           path: ${{ runner.temp }}/hub-smoke
           retention-days: 7
           if-no-files-found: warn
+
+  full-race-native-smoke:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: hub
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Jugadru/APEX-Simulation
+          ref: e15efce341fb417a499a97a4d7eba77891f6f152
+          path: race-game
+          persist-credentials: false
+      - name: Prepare reviewed Godot runtime
+        uses: chickensoft-games/setup-godot@ac93246ea68518a384c1c280a496e5989341f2f6
+        with:
+          version: '4.7.2'
+          use-dotnet: false
+      - name: Import pinned game and run short native harness smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/race-game"
+          test "$(git rev-parse HEAD)" = e15efce341fb417a499a97a4d7eba77891f6f152
+          grep -Fx 'config/version="0.7.3.1"' project.godot
+          test -z "$(git status --porcelain --untracked-files=no)"
+          script=tests/apex_hub_full_race.gd
+          test ! -e "$script"
+          cp "$GITHUB_WORKSPACE/hub/benchmarks/full_race_monza.gd" "$script"
+          sha256sum "$script"
+          export XDG_DATA_HOME="$RUNNER_TEMP/full-race-data"
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/full-race-config"
+          export XDG_CACHE_HOME="$RUNNER_TEMP/full-race-cache"
+          mkdir -m 700 "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
+          godot --version
+          timeout 240s godot --headless --single-threaded-scene --path . --import > "$RUNNER_TEMP/full-race-import.log" 2>&1 || { cat "$RUNNER_TEMP/full-race-import.log"; exit 1; }
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:)' "$RUNNER_TEMP/full-race-import.log"; then
+            cat "$RUNNER_TEMP/full-race-import.log"; exit 1
+          fi
+          timeout 30s godot --headless --path . --check-only --script "res://$script" > "$RUNNER_TEMP/full-race-parse.log" 2>&1 || { cat "$RUNNER_TEMP/full-race-parse.log"; exit 1; }
+          cat "$RUNNER_TEMP/full-race-parse.log"
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:)' "$RUNNER_TEMP/full-race-parse.log"; then exit 1; fi
+          export APEX_FULL_RACE_MODE=smoke APEX_FULL_RACE_APPROVED=1
+          timeout 60s godot --headless --path . --script "res://$script" > "$RUNNER_TEMP/full-race-smoke.log" 2>&1 || { cat "$RUNNER_TEMP/full-race-smoke.log"; exit 1; }
+          cat "$RUNNER_TEMP/full-race-smoke.log"
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:|APEX_FULL_RACE_BLOCKED)' "$RUNNER_TEMP/full-race-smoke.log"; then exit 1; fi
+          python3 - <<'PY'
+          import json,os,pathlib
+          p=pathlib.Path(os.environ["RUNNER_TEMP"])
+          lines=(p/"full-race-smoke.log").read_text().splitlines()
+          marker="APEX_FULL_RACE_NATIVE_SMOKE_PASS "
+          matches=[x[len(marker):] for x in lines if x.startswith(marker)]
+          assert len(matches)==1
+          row=json.loads(matches[0])
+          assert 8<=row["ticks"]<=24 and row["cars"]==24 and row["laps"]==53
+          assert row["commands_consumed"]==2 and row["hashes"]==row["ticks"]
+          assert row["handoff_checked"] is True and row["rss_observed"] is True
+          assert row["full_race"] is False and row["physical_gpu"] is False
+          assert not list(pathlib.Path(os.environ["XDG_DATA_HOME"]).rglob("apex_full_race_monza.json"))
+          PY
+          git diff --exit-code HEAD --
+          test -z "$(git status --porcelain --untracked-files=no)"
+          echo "APEX_NATIVE_PINNED_GAME_SMOKE_PASS $(git rev-parse HEAD)"
+      # One bounded diagnostic for the draft recovery branch only; no full-race receipt.
+      - name: Observe Monza transition at tick 121 on hosted headless
+        if: github.head_ref == 'feature/hardware-benchmark-suite-3-2-5' || github.ref == 'refs/heads/feature/hardware-benchmark-suite-3-2-5'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/race-game"
+          test "$(git rev-parse HEAD)" = e15efce341fb417a499a97a4d7eba77891f6f152
+          test -z "$(git status --porcelain --untracked-files=no)"
+          export XDG_DATA_HOME="$RUNNER_TEMP/probe121-data"
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/probe121-config"
+          export XDG_CACHE_HOME="$RUNNER_TEMP/probe121-cache"
+          mkdir -m 700 "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
+          mkdir -m 700 "$RUNNER_TEMP/probe121-public"
+          export APEX_PROBE_PROFILE="$RUNNER_TEMP/probe121-public/profile.bin"
+          godot --version | grep -F '4.7.2.stable.official.ed1daf0bf'
+          sha256sum "$(readlink -f "$(command -v godot)")"
+          python3 - <<'PY'
+          import os, pathlib
+          src=pathlib.Path(os.environ["GITHUB_WORKSPACE"])/"hub/benchmarks/full_race_monza.gd"
+          dst=pathlib.Path(os.environ["RUNNER_TEMP"])/"probe_121.gd"
+          source=src.read_text()
+          anchor="\t\tif smoke:\n"
+          assert source.count(anchor)==1
+          probe="\n\t\tif session.tick >= 144:\n\t\t\thost.set_process(false)\n\t\t\tactive = false\n\t\t\tprint(\"APEX_PROBE_121 \", JSON.stringify({\n\t\t\t\t\"ticks\": session.tick,\n\t\t\t\t\"initial_hash\": initial_hash,\n\t\t\t\t\"command_hash\": command_hash,\n\t\t\t\t\"clock\": host.race.clock,\n\t\t\t\t\"racing_line_hash\": Codec.digest(host.race.racing_line_profile),\n\t\t\t\t\"hashes\": Array(session.hashes)\n\t\t\t}))\n\t\t\tquit(0)\n\t\t\treturn\n"
+          with dst.open("x") as out:
+              profile_anchor="\tvar initial_hash: String = Codec.sporting_hash(host.race,session.policy)\n"
+              profile_export="\tvar profile_path := OS.get_environment(\"APEX_PROBE_PROFILE\")\n\tif profile_path.is_empty() or FileAccess.file_exists(profile_path):\n\t\tfail(\"profile export path unavailable\")\n\t\treturn\n\tvar profile_bytes := var_to_bytes(host.race.racing_line_profile)\n\tif profile_bytes.is_empty() or profile_bytes.size() > 65536:\n\t\tfail(\"profile export bounds\")\n\t\treturn\n\tvar profile_file := FileAccess.open(profile_path, FileAccess.WRITE)\n\tif profile_file == null:\n\t\tfail(\"profile export open failed\")\n\t\treturn\n\tprofile_file.store_buffer(profile_bytes)\n\tprofile_file.close()\n"
+              assert source.count(profile_anchor)==1
+              source=source.replace(profile_anchor,profile_export+profile_anchor)
+              out.write(source.replace(anchor,probe+anchor))
+          PY
+          script="$RUNNER_TEMP/probe_121.gd"
+          sha256sum "$script"
+          timeout 30s godot --headless --path . --check-only --script "$script" > "$RUNNER_TEMP/probe121-parse.log" 2>&1 || { cat "$RUNNER_TEMP/probe121-parse.log"; exit 1; }
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:)' "$RUNNER_TEMP/probe121-parse.log"; then cat "$RUNNER_TEMP/probe121-parse.log"; exit 1; fi
+          export APEX_FULL_RACE_MODE=headless APEX_FULL_RACE_APPROVED=1
+          timeout --kill-after=5s 90s godot --headless --path . --script "$script" > "$RUNNER_TEMP/probe121.log" 2>&1 || { cat "$RUNNER_TEMP/probe121.log"; exit 1; }
+          cat "$RUNNER_TEMP/probe121.log"
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:|APEX_FULL_RACE_BLOCKED)' "$RUNNER_TEMP/probe121.log"; then exit 1; fi
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, re
+          log=pathlib.Path(os.environ["RUNNER_TEMP"])/"probe121.log"
+          marker="APEX_PROBE_121 "
+          rows=[json.loads(line[len(marker):]) for line in log.read_text().splitlines() if line.startswith(marker)]
+          assert len(rows)==1
+          row=rows[0]
+          assert 144<=row["ticks"]<=159 and len(row["hashes"])==row["ticks"]
+          assert abs(row["clock"]-0.2*row["ticks"])<1e-8
+          assert all(re.fullmatch(r"[0-9a-f]{64}",h) for h in [row["racing_line_hash"],*row["hashes"]])
+          assert row["initial_hash"]=="8b732a9c1888acba2f49dffdadf8a493832c35148f0afc6cfadb36dc17a91bff"
+          assert row["command_hash"]=="468c369cfc29fc47c9a3bba8dc8df17bb14d02b1e465f2c67cf35d54cc7abe90"
+          assert not list(pathlib.Path(os.environ["XDG_DATA_HOME"]).rglob("apex_full_race_monza.json"))
+          profile=pathlib.Path(os.environ["APEX_PROBE_PROFILE"])
+          raw=profile.read_bytes()
+          assert 0<len(raw)<=65536
+          digest=hashlib.sha256(raw).hexdigest()
+          assert digest==row["racing_line_hash"]=="19973693316d3a3f131efcb3ca57cd46ec6b68d9dfb616a3245572c45c969429"
+          assert row["hashes"][119]=="97e1c27b8ed69d4ea47aa85a16e3701114c51105e18ccc18c0dca77493540c35"
+          assert row["hashes"][120]=="1e7bbac30e8d5ea5da5b038c936412383a5c49a02f6bdfa030f93de31a68d495"
+          assert row["hashes"][143]=="26ad02b88f95653d7b2dcc36cd74346f784c015a99688234f868b5e40d9062b3"
+          metadata={"schema":1,"game_sha":"e15efce341fb417a499a97a4d7eba77891f6f152","track":"ITA","seed":660,"fixture":"stock_ui_v1","profile_sha256":digest,"profile_bytes":len(raw),"ticks":row["ticks"],"hashes":row["hashes"],"initial_hash":row["initial_hash"],"command_hash":row["command_hash"],"full_race":False}
+          with (profile.parent/"probe.json").open("x") as out:
+              json.dump(metadata,out,indent=2)
+          print("APEX_PROBE_PROFILE_EXPORT_PASS",digest,len(raw))
+          print("APEX_PROBE_121_OBSERVED",json.dumps({"ticks":row["ticks"],"profile":row["racing_line_hash"],"tick120":row["hashes"][119],"tick121":row["hashes"][120],"full_race":False}))
+          PY
+          git diff --exit-code HEAD --
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Retain verified public Monza geometry diagnostic
+        if: github.head_ref == 'feature/hardware-benchmark-suite-3-2-5' || github.ref == 'refs/heads/feature/hardware-benchmark-suite-3-2-5'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: monza-probe121-hosted-profile
+          path: ${{ runner.temp }}/probe121-public/
+          retention-days: 7
+          if-no-files-found: error
+      - name: Inventory exact public sporting profiles for all 20 official tracks
+        if: github.head_ref == 'feature/hardware-benchmark-suite-3-2-5' || github.ref == 'refs/heads/feature/hardware-benchmark-suite-3-2-5'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/race-game"
+          test "$(git rev-parse HEAD)" = e15efce341fb417a499a97a4d7eba77891f6f152
+          test -z "$(git status --porcelain --untracked-files=no)"
+          export APEX_GEOMETRY_CATALOG="$RUNNER_TEMP/geometry-catalog-public"
+          export XDG_DATA_HOME="$RUNNER_TEMP/catalog-data"
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/catalog-config"
+          export XDG_CACHE_HOME="$RUNNER_TEMP/catalog-cache"
+          mkdir -m 700 "$APEX_GEOMETRY_CATALOG" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
+          python3 - <<'PY'
+          import os,pathlib
+          p=pathlib.Path(os.environ["RUNNER_TEMP"])/"geometry_catalog.gd"
+          with p.open("x") as f:
+              f.write("extends SceneTree\nconst Line = preload(\"res://scripts/core/race_racing_line_091710.gd\")\nconst Codec = preload(\"res://scripts/core/race_state_codec_0660.gd\")\nconst CODES = [\"AUS\",\"MAL\",\"CHN\",\"BHR\",\"ESP\",\"MON\",\"CAN\",\"EUR\",\"GBR\",\"GER\",\"HUN\",\"BEL\",\"ITA\",\"SIN\",\"JPN\",\"KOR\",\"IND\",\"UAE\",\"USA\",\"BRA\"]\n\nfunc _initialize() -> void:\n\tcall_deferred(\"run\")\n\nfunc blocked(message: String) -> void:\n\tprinterr(\"APEX_GEOMETRY_CATALOG_BLOCKED \",message)\n\tquit(2)\n\nfunc run() -> void:\n\tvar data: Variant = JSON.parse_string(FileAccess.get_file_as_string(\"res://data/season_2012.json\"))\n\tvar target := OS.get_environment(\"APEX_GEOMETRY_CATALOG\")\n\tif not data is Dictionary or not data.get(\"tracks\") is Array or data.tracks.size()!=CODES.size() or target.is_empty():\n\t\tblocked(\"season or output\")\n\t\treturn\n\tvar entries: Array = []\n\tvar seen: Dictionary = {}\n\tfor track in data.tracks:\n\t\tvar code: String = str(track.get(\"code\",\"\"))\n\t\tif code not in CODES or seen.has(code):\n\t\t\tblocked(\"track identity\")\n\t\t\treturn\n\t\tseen[code]=true\n\t\tvar profile: Dictionary = Line.build(track)\n\t\tif not profile.has_all([\"corners\",\"lanes\",\"loads\",\"mean\"]) or profile.lanes.size()!=Line.SAMPLES or profile.loads.size()!=Line.SAMPLES or not is_finite(float(profile.mean)):\n\t\t\tblocked(\"profile shape \"+code)\n\t\t\treturn\n\t\tfor i in range(Line.SAMPLES):\n\t\t\tif not is_finite(float(profile.lanes[i])) or not is_finite(float(profile.loads[i])):\n\t\t\t\tblocked(\"nonfinite profile \"+code)\n\t\t\t\treturn\n\t\tvar digest: String = Codec.digest(profile)\n\t\tvar raw := var_to_bytes(profile)\n\t\tif raw.is_empty() or raw.size()>65536 or Codec.digest(Line.build(track))!=digest or Codec.digest(bytes_to_var(raw))!=digest:\n\t\t\tblocked(\"repeat or round trip \"+code)\n\t\t\treturn\n\t\tif code==\"ITA\" and digest!=\"19973693316d3a3f131efcb3ca57cd46ec6b68d9dfb616a3245572c45c969429\":\n\t\t\tblocked(\"Monza reference\")\n\t\t\treturn\n\t\tvar file_path: String = target.path_join(code+\".bin\")\n\t\tif FileAccess.file_exists(file_path):\n\t\t\tblocked(\"existing output\")\n\t\t\treturn\n\t\tvar file := FileAccess.open(file_path,FileAccess.WRITE)\n\t\tif file==null:\n\t\t\tblocked(\"write \"+code)\n\t\t\treturn\n\t\tfile.store_buffer(raw)\n\t\tfile.close()\n\t\tentries.append({\"track\":code,\"points_sha256\":Codec.digest(track.points),\"profile_sha256\":digest,\"bytes\":raw.size(),\"samples\":Line.SAMPLES,\"corners\":profile.corners.size()})\n\tprint(\"APEX_GEOMETRY_CATALOG \",JSON.stringify(entries))\n\tquit(0)\n")
+          PY
+          script="$RUNNER_TEMP/geometry_catalog.gd"
+          timeout 30s godot --headless --path . --check-only --script "$script" > "$RUNNER_TEMP/catalog-parse.log" 2>&1 || { cat "$RUNNER_TEMP/catalog-parse.log"; exit 1; }
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:)' "$RUNNER_TEMP/catalog-parse.log"; then cat "$RUNNER_TEMP/catalog-parse.log"; exit 1; fi
+          timeout --kill-after=5s 60s godot --headless --path . --script "$script" > "$RUNNER_TEMP/catalog.log" 2>&1 || { cat "$RUNNER_TEMP/catalog.log"; exit 1; }
+          cat "$RUNNER_TEMP/catalog.log"
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:|APEX_GEOMETRY_CATALOG_BLOCKED)' "$RUNNER_TEMP/catalog.log"; then exit 1; fi
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,re
+          root=pathlib.Path(os.environ["APEX_GEOMETRY_CATALOG"])
+          log=pathlib.Path(os.environ["RUNNER_TEMP"])/"catalog.log"
+          marker="APEX_GEOMETRY_CATALOG "
+          rows=[json.loads(line[len(marker):]) for line in log.read_text().splitlines() if line.startswith(marker)]
+          assert len(rows)==1 and len(rows[0])==20
+          entries=rows[0]
+          season=pathlib.Path("data/season_2012.json")
+          assert [x["track"] for x in entries]==[t["code"] for t in json.loads(season.read_bytes())["tracks"]]
+          assert len({x["track"] for x in entries})==20
+          for x in entries:
+              assert re.fullmatch(r"[A-Z]{3}",x["track"]) and re.fullmatch(r"[a-f0-9]{64}",x["points_sha256"])
+              raw=(root/(x["track"]+".bin")).read_bytes()
+              assert 0<len(raw)==x["bytes"]<=65536 and hashlib.sha256(raw).hexdigest()==x["profile_sha256"]
+              assert x["samples"]==256 and x["corners"]>=0
+          assert len(list(root.iterdir()))==20
+          monza=next(x for x in entries if x["track"]=="ITA")
+          assert monza["profile_sha256"]=="19973693316d3a3f131efcb3ca57cd46ec6b68d9dfb616a3245572c45c969429"
+          manifest={"schema":1,"game_sha":"e15efce341fb417a499a97a4d7eba77891f6f152","season_sha256":hashlib.sha256(season.read_bytes()).hexdigest(),"profiles":entries,"race_tested":False,"purpose":"diagnostic catalog only"}
+          with (root/"manifest.json").open("x") as out:
+              json.dump(manifest,out,indent=2)
+          print("APEX_GEOMETRY_CATALOG_EXPORT_PASS",len(entries),sum(x["bytes"] for x in entries))
+          PY
+          git diff --exit-code HEAD --
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Retain public geometry catalog diagnostic
+        if: github.head_ref == 'feature/hardware-benchmark-suite-3-2-5' || github.ref == 'refs/heads/feature/hardware-benchmark-suite-3-2-5'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: sporting-geometry-catalog-047
+          path: ${{ runner.temp }}/geometry-catalog-public/
+          retention-days: 7
+          if-no-files-found: error
+      - name: Compare extended Monza prefix and replay restoration against exact historical trace
+        if: github.head_ref == 'feature/hardware-benchmark-suite-3-2-5' || github.ref == 'refs/heads/feature/hardware-benchmark-suite-3-2-5'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/race-game"
+          test "$(git rev-parse HEAD)" = e15efce341fb417a499a97a4d7eba77891f6f152
+          test -z "$(git status --porcelain --untracked-files=no)"
+          export XDG_DATA_HOME="$RUNNER_TEMP/extended-data"
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/extended-config"
+          export XDG_CACHE_HOME="$RUNNER_TEMP/extended-cache"
+          mkdir -m 700 "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
+          archive="$RUNNER_TEMP/extended-baseline.zip"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 60 --max-filesize 878143 --retry 0 --header "Authorization: Bearer $GH_TOKEN" --header "Accept: application/vnd.github+json" --output "$archive" https://api.github.com/repos/Jugadru/Jugadru-APEX-Lab-Hub/actions/artifacts/15440044662/zip
+          printf '%s  %s\n' '8eb48112142f1e428c6670dc94e80d50f0ccbf5d5a9e0e688ea82c53f1585f52' "$archive" | sha256sum --check
+          unset GH_TOKEN
+          python3 - <<'PY'
+          import os,pathlib
+          src=pathlib.Path(os.environ["GITHUB_WORKSPACE"])/"hub/benchmarks/full_race_monza.gd"
+          dst=pathlib.Path(os.environ["RUNNER_TEMP"])/"extended640.gd"
+          source=src.read_text()
+          anchor="\t\tif smoke:\n"
+          assert source.count(anchor)==1
+          with dst.open("x") as out:
+              out.write(source.replace(anchor,"\t\tvar expected_profile := \"19973693316d3a3f131efcb3ca57cd46ec6b68d9dfb616a3245572c45c969429\"\n\t\tif session.tick >= 640:\n\t\t\thost.set_process(false)\n\t\t\tactive = false\n\t\t\tif Codec.digest(host.race.racing_line_profile)!=expected_profile or session.hashes.size()!=session.tick or session.cursor!=2:\n\t\t\t\tfail(\"extended trace or profile\")\n\t\t\t\treturn\n\t\t\tvar anchors: Array = []\n\t\t\tfor cp in session.checkpoints:\n\t\t\t\tanchors.append(int(cp.tick))\n\t\t\tif anchors != [0,300,600]:\n\t\t\t\tfail(\"checkpoint coverage\")\n\t\t\t\treturn\n\t\t\tvar replay_path := \"user://probe640.replay\"\n\t\t\tif not session.save_file(replay_path):\n\t\t\t\tfail(\"replay save\")\n\t\t\t\treturn\n\t\t\tvar replay = session.get_script().new()\n\t\t\tif not replay.load_file(replay_path):\n\t\t\t\tfail(\"replay import: \"+str(replay.error))\n\t\t\t\treturn\n\t\t\tvar checked: Array = []\n\t\t\tfor target in [299,301,599,601,121,640]:\n\t\t\t\tif not replay.seek(target) or replay.tick!=target or Codec.sporting_hash(replay.race,replay.policy)!=session.hashes[target-1] or Codec.digest(replay.race.racing_line_profile)!=expected_profile:\n\t\t\t\t\tfail(\"replay seek \"+str(target)+\": \"+str(replay.error))\n\t\t\t\t\treturn\n\t\t\t\tchecked.append(target)\n\t\t\tprint(\"APEX_EXTENDED_640 \", JSON.stringify({\"ticks\":session.tick,\"initial_hash\":initial_hash,\"command_hash\":command_hash,\"profile\":expected_profile,\"hashes\":Array(session.hashes),\"checkpoints\":anchors,\"seek_ticks\":checked,\"full_race\":false}))\n\t\t\tquit(0)\n\t\t\treturn\n"+anchor))
+          PY
+          script="$RUNNER_TEMP/extended640.gd"
+          timeout 30s godot --headless --path . --check-only --script "$script" > "$RUNNER_TEMP/extended-parse.log" 2>&1 || { cat "$RUNNER_TEMP/extended-parse.log"; exit 1; }
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:)' "$RUNNER_TEMP/extended-parse.log"; then cat "$RUNNER_TEMP/extended-parse.log"; exit 1; fi
+          export APEX_FULL_RACE_MODE=headless APEX_FULL_RACE_APPROVED=1
+          timeout --kill-after=5s 180s godot --headless --path . --script "$script" > "$RUNNER_TEMP/extended.log" 2>&1 || { tail -n 100 "$RUNNER_TEMP/extended.log"; exit 1; }
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:|APEX_FULL_RACE_BLOCKED)' "$RUNNER_TEMP/extended.log"; then tail -n 100 "$RUNNER_TEMP/extended.log"; exit 1; fi
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,zipfile
+          temp=pathlib.Path(os.environ["RUNNER_TEMP"])
+          with zipfile.ZipFile(temp/"extended-baseline.zip") as z:
+              assert z.namelist()==["trace.json"] and z.getinfo("trace.json").file_size<=8000000
+              baseline=json.loads(z.read("trace.json"))
+          payload=dict(baseline)
+          claimed=payload.pop("report_sha256")
+          assert hashlib.sha256(json.dumps(payload,sort_keys=True,ensure_ascii=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()==claimed=="5c1172f618432effaa74ac96a2a5d3250a738472276dbe04b19eb6546d62ef84"
+          marker="APEX_EXTENDED_640 "
+          rows=[json.loads(line[len(marker):]) for line in (temp/"extended.log").read_text().splitlines() if line.startswith(marker)]
+          assert len(rows)==1
+          r=rows[0]
+          assert 640<=r["ticks"]<=655 and len(r["hashes"])==r["ticks"]
+          assert all(r[k]==baseline[k] for k in ("initial_hash","command_hash"))
+          assert r["profile"]=="19973693316d3a3f131efcb3ca57cd46ec6b68d9dfb616a3245572c45c969429"
+          assert r["checkpoints"]==[0,300,600] and r["seek_ticks"]==[299,301,599,601,121,640]
+          first=next((i for i,(a,b) in enumerate(zip(baseline["hashes"],r["hashes"]),1) if a!=b),None)
+          print("APEX_EXTENDED_640_OBSERVED",json.dumps({"ticks":r["ticks"],"first_divergence":first,"checkpoints":r["checkpoints"],"seek_ticks":r["seek_ticks"],"full_race":False}))
+          assert first is None
+          assert not list(pathlib.Path(os.environ["XDG_DATA_HOME"]).rglob("apex_full_race_monza.json"))
+          # Only public fixture geometry, never operator receipts. Recoverable text
+          # transport for exact bytes when the connector cannot expose ZIP contents.
+          import base64
+          root=temp/"geometry-catalog-public"
+          manifest=json.loads((root/"manifest.json").read_text())
+          for entry in manifest["profiles"]:
+              raw=(root/(entry["track"]+".bin")).read_bytes()
+              assert hashlib.sha256(raw).hexdigest()==entry["profile_sha256"]
+              print("APEX_GEOMETRY_BYTES",entry["track"],base64.b64encode(raw).decode("ascii"))
+          PY
+          git diff --exit-code HEAD --
+          test -z "$(git status --porcelain --untracked-files=no)"
+      # Complementary isolated candidate check; never a substitute for the game's FAST.
+      - name: Checkout exact experimental geometry candidate
+        if: github.head_ref == 'feature/hardware-benchmark-suite-3-2-5' || github.ref == 'refs/heads/feature/hardware-benchmark-suite-3-2-5'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Jugadru/APEX-Simulation
+          ref: 3a0738b5b3fd5d34bce20becc459c2b42f80a8e9
+          path: geometry-candidate
+          persist-credentials: false
+      - name: Run candidate native geometry and replay regression with official prefix
+        if: github.head_ref == 'feature/hardware-benchmark-suite-3-2-5' || github.ref == 'refs/heads/feature/hardware-benchmark-suite-3-2-5'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/geometry-candidate"
+          test "$(git rev-parse HEAD)" = 3a0738b5b3fd5d34bce20becc459c2b42f80a8e9
+          test -z "$(git status --porcelain --untracked-files=no)"
+          export XDG_DATA_HOME="$RUNNER_TEMP/candidate-data"
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/candidate-config"
+          export XDG_CACHE_HOME="$RUNNER_TEMP/candidate-cache"
+          mkdir -m 700 "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
+          godot --version | grep -F '4.7.2.stable.official.ed1daf0bf'
+          python3 - <<'PY'
+          import base64, hashlib, json, os, pathlib
+          tmp=pathlib.Path(os.environ["RUNNER_TEMP"])
+          original=json.loads((tmp/"geometry-catalog-public/manifest.json").read_text())
+          candidate=json.loads(pathlib.Path("data/sporting_geometry_catalog_047.json").read_text())
+          assert len(candidate["profiles"])==len(original["profiles"])==20
+          for entry in original["profiles"]:
+              code=entry["track"]
+              row=candidate["profiles"][code]
+              raw=base64.b64decode(row["base64"],validate=True)
+              assert all(row[k]==v for k,v in entry.items())
+              assert raw==(tmp/"geometry-catalog-public"/(code+".bin")).read_bytes()
+              assert hashlib.sha256(raw).hexdigest()==entry["profile_sha256"]
+          source=pathlib.Path("tests/sporting_geometry_catalog_047_test.gd").read_text()
+          anchor="\t\t\tprint(\"SPORTING_GEOMETRY_047_PASS \""
+          assert source.count(anchor)==1
+          with (tmp/"candidate640.gd").open("x") as out:
+              out.write(source.replace(anchor,"\t\t\tprint(\"APEX_CANDIDATE_640_TRACE \", JSON.stringify({\"ticks\":session.tick,\"initial_hash\":initial_hash,\"command_hash\":command_hash,\"hashes\":Array(session.hashes)}))\n"+anchor))
+          print("APEX_CANDIDATE_CATALOG_MATCH",20)
+          PY
+          timeout 240s godot --headless --single-threaded-scene --path . --import > "$RUNNER_TEMP/candidate-import.log" 2>&1 || { tail -n 100 "$RUNNER_TEMP/candidate-import.log"; exit 1; }
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:)' "$RUNNER_TEMP/candidate-import.log"; then tail -n 100 "$RUNNER_TEMP/candidate-import.log"; exit 1; fi
+          script="$RUNNER_TEMP/candidate640.gd"
+          timeout 30s godot --headless --path . --check-only --script "$script" > "$RUNNER_TEMP/candidate-parse.log" 2>&1 || { cat "$RUNNER_TEMP/candidate-parse.log"; exit 1; }
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:)' "$RUNNER_TEMP/candidate-parse.log"; then cat "$RUNNER_TEMP/candidate-parse.log"; exit 1; fi
+          timeout --kill-after=5s 180s godot --headless --path . --script "$script" > "$RUNNER_TEMP/candidate640.log" 2>&1 || { tail -n 50 "$RUNNER_TEMP/candidate640.log"; exit 1; }
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:|APEX_FULL_RACE_BLOCKED)' "$RUNNER_TEMP/candidate640.log"; then tail -n 50 "$RUNNER_TEMP/candidate640.log"; exit 1; fi
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,zipfile
+          tmp=pathlib.Path(os.environ["RUNNER_TEMP"])
+          with zipfile.ZipFile(tmp/"extended-baseline.zip") as z:
+              assert z.namelist()==["trace.json"] and z.getinfo("trace.json").file_size<=8000000
+              baseline=json.loads(z.read("trace.json"))
+          payload=dict(baseline)
+          claimed=payload.pop("report_sha256")
+          assert hashlib.sha256(json.dumps(payload,sort_keys=True,ensure_ascii=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()==claimed=="5c1172f618432effaa74ac96a2a5d3250a738472276dbe04b19eb6546d62ef84"
+          lines=(tmp/"candidate640.log").read_text().splitlines()
+          def read(marker):
+              rows=[json.loads(l[len(marker):]) for l in lines if l.startswith(marker)]
+              assert len(rows)==1
+              return rows[0]
+          r=read("APEX_CANDIDATE_640_TRACE ")
+          receipt=read("SPORTING_GEOMETRY_047_PASS ")
+          assert 640<=r["ticks"]<=655 and len(r["hashes"])==r["ticks"]==receipt["ticks"]
+          assert all(r[k]==baseline[k] for k in ("initial_hash","command_hash"))
+          assert receipt["profiles"]==20 and receipt["official_prefix"]==144
+          assert receipt["checkpoints"]==[0,300,600] and receipt["seeks"]==6 and receipt["experimental_only"] is True
+          first=next((i for i,(a,b) in enumerate(zip(baseline["hashes"],r["hashes"]),1) if a!=b),None)
+          print("APEX_CANDIDATE_640_OBSERVED",json.dumps({"game_sha":"3a0738b5b3fd5d34bce20becc459c2b42f80a8e9","ticks":r["ticks"],"first_divergence":first,"profiles":20,"checkpoints":receipt["checkpoints"],"seeks":6,"full_race":False,"physical_gpu":False,"game_fast":"separate"}))
+          assert first is None
+          PY
+          git diff --exit-code HEAD --
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Prepare explicit rootless Mesa Vulkan runtime
+        shell: bash
+        run: bash "$GITHUB_WORKSPACE/hub/tools/prepare_ci_lavapipe.sh"
+      - name: Run short Forward+ software rendering and compare sporting prefix
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/race-game"
+          test "$(git rev-parse HEAD)" = e15efce341fb417a499a97a4d7eba77891f6f152
+          grep -Fx 'config/version="0.7.3.1"' project.godot
+          export XDG_DATA_HOME="$RUNNER_TEMP/full-race-render-data"
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/full-race-render-config"
+          export XDG_CACHE_HOME="$RUNNER_TEMP/full-race-render-cache"
+          mkdir -m 700 "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
+          test -n "${VK_DRIVER_FILES:-}" && test -r "$VK_DRIVER_FILES"
+          test "$VK_DRIVER_FILES" = "$VK_ICD_FILENAMES"
+          export LIBGL_ALWAYS_SOFTWARE=1
+          echo "Explicit Mesa Vulkan manifest: $VK_DRIVER_FILES"
+          cat "$VK_DRIVER_FILES"
+          export APEX_FULL_RACE_MODE=render_smoke APEX_FULL_RACE_APPROVED=1
+          timeout 120s xvfb-run -a -s "-screen 0 1920x1080x24" godot --path . --rendering-method forward_plus --rendering-driver vulkan --audio-driver Dummy --disable-vsync --fullscreen --resolution 1920x1080 --script res://tests/apex_hub_full_race.gd > "$RUNNER_TEMP/full-race-render-smoke.log" 2>&1 || { cat "$RUNNER_TEMP/full-race-render-smoke.log"; exit 1; }
+          cat "$RUNNER_TEMP/full-race-render-smoke.log"
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:|APEX_FULL_RACE_BLOCKED)' "$RUNNER_TEMP/full-race-render-smoke.log"; then exit 1; fi
+          python3 - <<'PY'
+          import json,os,pathlib,re
+          p=pathlib.Path(os.environ["RUNNER_TEMP"])
+          def record(name,marker):
+              lines=(p/name).read_text().splitlines()
+              matches=[x[len(marker):] for x in lines if x.startswith(marker)]
+              assert len(matches)==1
+              row=json.loads(matches[0])
+              assert row["cars"]==24 and row["laps"]==53 and row["commands_consumed"]==2
+              assert row["hashes"]==row["ticks"] and row["handoff_checked"] is True and row["rss_observed"] is True
+              assert row["full_race"] is False and row["physical_gpu"] is False
+              assert len(row["prefix_hashes"])==8
+              assert all(re.fullmatch(r"[0-9a-f]{64}",h) for h in [row["initial_hash"],row["command_hash"],*row["prefix_hashes"]])
+              return row
+          head=record("full-race-smoke.log","APEX_FULL_RACE_NATIVE_SMOKE_PASS ")
+          render=record("full-race-render-smoke.log","APEX_FULL_RACE_RENDER_SMOKE_PASS ")
+          assert 8<=head["ticks"]<=24 and 8<=render["ticks"]<=128
+          assert render["renderer"]=="forward_plus" and any(x in render["adapter"].lower() for x in ("llvmpipe","lavapipe"))
+          assert render["viewport"]==[1920,1080] and render["frame_intervals"]>=3
+          assert render["world_draw_frames"]==render["frame_intervals"]+1
+          assert render["sync_checked"]>=1 and render["sync_mismatches"]==0
+          assert all(head[k]==render[k] for k in ("initial_hash","command_hash","prefix_hashes"))
+          assert not list(pathlib.Path(os.environ["XDG_DATA_HOME"]).rglob("apex_full_race_monza.json"))
+          print("APEX_SOFTWARE_RENDER_PREFIX_PASS",len(render["prefix_hashes"]),render["frame_intervals"],render["adapter"])
+          PY
+          git diff --exit-code HEAD --
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Attribute actual checkpoint costs on bounded official headless trace
+        if: github.head_ref == 'feature/hardware-benchmark-suite-3-2-5' || github.ref == 'refs/heads/feature/hardware-benchmark-suite-3-2-5'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/race-game"
+          test "$(git rev-parse HEAD)" = e15efce341fb417a499a97a4d7eba77891f6f152
+          test -z "$(git status --porcelain --untracked-files=no)"
+          export XDG_DATA_HOME="$RUNNER_TEMP/checkpoint-profile-data"
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/checkpoint-profile-config"
+          export XDG_CACHE_HOME="$RUNNER_TEMP/checkpoint-profile-cache"
+          mkdir -m 700 "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
+          # Disposable hosted checkout only. Restore tracked source on exit.
+          src=scripts/core/race_replay_0660.gd
+          cp "$src" "$RUNNER_TEMP/checkpoint-original.gd"
+          trap 'cp "$RUNNER_TEMP/checkpoint-original.gd" "$src"' EXIT
+          python3 - <<'PY'
+          import os,pathlib
+          p=pathlib.Path("scripts/core/race_replay_0660.gd")
+          source=p.read_text()
+          for old,new in [["func _packed_checkpoint(legacy: Dictionary) -> Dictionary:\n","# Temporary hosted profiling only; these fields are not part of race state.\nvar _probe_serial_us: int = 0\nvar _probe_compress_us: int = 0\nvar _probe_raw_bytes: int = 0\nvar _probe_packed_bytes: int = 0\n\nfunc _packed_checkpoint(legacy: Dictionary) -> Dictionary:\n"],["\tvar raw: PackedByteArray = var_to_bytes(legacy.state)\n\tvar compressed: PackedByteArray = raw.compress(CHECKPOINT_CODEC)\n","\tvar probe_started: int = Time.get_ticks_usec()\n\tvar raw: PackedByteArray = var_to_bytes(legacy.state)\n\t_probe_serial_us = Time.get_ticks_usec()-probe_started\n\tprobe_started = Time.get_ticks_usec()\n\tvar compressed: PackedByteArray = raw.compress(CHECKPOINT_CODEC)\n\t_probe_compress_us = Time.get_ticks_usec()-probe_started\n\t_probe_raw_bytes = raw.size()\n\t_probe_packed_bytes = compressed.size()\n"],["\t\t\tcheckpoints.append(_packed_checkpoint(checkpoint()))\n","\t\t\tvar static_before: int = OS.get_static_memory_usage()\n\t\t\tvar count_before: int = checkpoints.size()\n\t\t\tvar phase_start: int = Time.get_ticks_usec()\n\t\t\tvar snapshot: Dictionary = checkpoint()\n\t\t\tvar capture_us: int = Time.get_ticks_usec()-phase_start\n\t\t\tphase_start = Time.get_ticks_usec()\n\t\t\tcheckpoints.append(_packed_checkpoint(snapshot))\n\t\t\tvar packing_us: int = Time.get_ticks_usec()-phase_start\n\t\t\tphase_start = Time.get_ticks_usec()\n\t\t\tsnapshot = {}\n\t\t\tvar release_us: int = Time.get_ticks_usec()-phase_start\n\t\t\tvar retention_start: int = Time.get_ticks_usec()\n"],["\t\t\t\tcheckpoints.remove_at(remove_index)\n","\t\t\t\tcheckpoints.remove_at(remove_index)\n\t\t\tvar retention_us: int = Time.get_ticks_usec()-retention_start\n\t\t\tvar static_after: int = OS.get_static_memory_usage()\n\t\t\tprint(\"APEX_CHECKPOINT_PHASE \",JSON.stringify({\"tick\":tick,\"capture_us\":capture_us,\"packing_us\":packing_us,\"serialize_us\":_probe_serial_us,\"compress_us\":_probe_compress_us,\"release_us\":release_us,\"retention_us\":retention_us,\"raw_bytes\":_probe_raw_bytes,\"packed_bytes\":_probe_packed_bytes,\"count_before\":count_before,\"count_after\":checkpoints.size(),\"static_before\":static_before,\"static_after\":static_after}))\n"]]:
+              assert source.count(old)==1
+              source=source.replace(old,new)
+          p.write_text(source)
+          original=pathlib.Path(os.environ["GITHUB_WORKSPACE"])/"hub/benchmarks/full_race_monza.gd"
+          harness=original.read_text()
+          anchor="\t\tif smoke:\n"
+          assert harness.count(anchor)==1
+          with (pathlib.Path(os.environ["RUNNER_TEMP"])/"checkpoint3000.gd").open("x") as out:
+              out.write(harness.replace(anchor,"\t\tif session.tick >= 3000:\n\t\t\thost.set_process(false)\n\t\t\tactive = false\n\t\t\tif session.hashes.size()!=session.tick or session.cursor!=2:\n\t\t\t\tfail(\"profile trace coverage\")\n\t\t\t\treturn\n\t\t\tvar anchors: Array = []\n\t\t\tfor cp in session.checkpoints:\n\t\t\t\tanchors.append(int(cp.tick))\n\t\t\tprint(\"APEX_CHECKPOINT_PREFIX \",JSON.stringify({\"ticks\":session.tick,\"initial_hash\":initial_hash,\"command_hash\":command_hash,\"hashes\":Array(session.hashes),\"anchors\":anchors,\"memory_samples\":memory_samples,\"full_race\":false}))\n\t\t\tquit(0)\n\t\t\treturn\n"+anchor))
+          PY
+          script="$RUNNER_TEMP/checkpoint3000.gd"
+          timeout 30s godot --headless --path . --check-only --script "$script" > "$RUNNER_TEMP/checkpoint-parse.log" 2>&1 || { cat "$RUNNER_TEMP/checkpoint-parse.log"; exit 1; }
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:)' "$RUNNER_TEMP/checkpoint-parse.log"; then cat "$RUNNER_TEMP/checkpoint-parse.log"; exit 1; fi
+          export APEX_FULL_RACE_MODE=headless APEX_FULL_RACE_APPROVED=1
+          timeout --kill-after=5s 240s godot --headless --path . --script "$script" > "$RUNNER_TEMP/checkpoint3000.log" 2>&1 || { tail -n 30 "$RUNNER_TEMP/checkpoint3000.log"; exit 1; }
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:|APEX_FULL_RACE_BLOCKED)' "$RUNNER_TEMP/checkpoint3000.log"; then tail -n 30 "$RUNNER_TEMP/checkpoint3000.log"; exit 1; fi
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,statistics,zipfile
+          t=pathlib.Path(os.environ["RUNNER_TEMP"])
+          with zipfile.ZipFile(t/"extended-baseline.zip") as z:
+              assert z.namelist()==["trace.json"] and z.getinfo("trace.json").file_size<=8000000
+              baseline=json.loads(z.read("trace.json"))
+          payload=dict(baseline)
+          claimed=payload.pop("report_sha256")
+          assert hashlib.sha256(json.dumps(payload,sort_keys=True,ensure_ascii=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()==claimed=="5c1172f618432effaa74ac96a2a5d3250a738472276dbe04b19eb6546d62ef84"
+          lines=(t/"checkpoint3000.log").read_text().splitlines()
+          def read(marker):
+              return [json.loads(x[len(marker):]) for x in lines if x.startswith(marker)]
+          trace=read("APEX_CHECKPOINT_PREFIX ")
+          rows=read("APEX_CHECKPOINT_PHASE ")
+          assert len(trace)==1
+          r=trace[0]
+          assert 3000<=r["ticks"]<=3015 and len(r["hashes"])==r["ticks"]
+          assert all(r[k]==baseline[k] for k in ("initial_hash","command_hash"))
+          assert r["hashes"]==baseline["hashes"][:r["ticks"]]
+          assert [x["tick"] for x in rows]==list(range(300,3001,300))
+          assert len(r["anchors"])==9 and r["anchors"][0]==0 and r["anchors"][-1]==3000
+          phases=("capture_us","packing_us","serialize_us","compress_us","release_us","retention_us")
+          for x in rows:
+              assert all(type(x[k]) is int and x[k]>=0 for k in phases)
+              assert x["packing_us"]>=x["serialize_us"]+x["compress_us"]
+              assert 0<x["packed_bytes"]<=x["raw_bytes"]
+              assert x["count_after"]==min(9,x["count_before"]+1)
+          assert any(x["count_before"]==9 for x in rows)
+          summary={k:{"median":statistics.median(x[k] for x in rows),"max":max(x[k] for x in rows)} for k in phases}
+          report={"schema":1,"scope":"instrumented hosted headless; not physical latency or allocation attribution","game_sha":"e15efce341fb417a499a97a4d7eba77891f6f152","ticks":r["ticks"],"first_divergence":None,"rows":rows,"summary":summary,"anchors":r["anchors"],"memory_samples":r["memory_samples"],"full_race":False,"allocation_attribution":"NOT_RUN","physical_render":"NOT_RUN"}
+          out=t/"checkpoint-profile-public"
+          out.mkdir()
+          with (out/"report.json").open("x") as f:
+              json.dump(report,f,indent=2)
+          print("APEX_CHECKPOINT_PROFILE_OBSERVED",json.dumps({k:v for k,v in report.items() if k!="memory_samples"}))
+          PY
+          cp "$RUNNER_TEMP/checkpoint-original.gd" "$src"
+          trap - EXIT
+          git diff --exit-code HEAD --
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Retain public checkpoint attribution diagnostic
+        if: github.head_ref == 'feature/hardware-benchmark-suite-3-2-5' || github.ref == 'refs/heads/feature/hardware-benchmark-suite-3-2-5'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: monza-checkpoint-phase-3000
+          path: ${{ runner.temp }}/checkpoint-profile-public/
+          retention-days: 7
+          if-no-files-found: error
+      - name: Compare borrowed synchronous checkpoint encoding without changing stored bytes
+        if: github.head_ref == 'feature/hardware-benchmark-suite-3-2-5' || github.ref == 'refs/heads/feature/hardware-benchmark-suite-3-2-5'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/race-game"
+          test "$(git rev-parse HEAD)" = e15efce341fb417a499a97a4d7eba77891f6f152
+          test -z "$(git status --porcelain --untracked-files=no)"
+          export XDG_DATA_HOME="$RUNNER_TEMP/checkpoint-borrowed-data"
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/checkpoint-borrowed-config"
+          export XDG_CACHE_HOME="$RUNNER_TEMP/checkpoint-borrowed-cache"
+          mkdir -m 700 "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
+          # Disposable hosted checkout only. Restore tracked source on exit.
+          src=scripts/core/race_replay_0660.gd
+          cp "$src" "$RUNNER_TEMP/checkpoint-borrowed-original.gd"
+          codec=scripts/core/race_state_codec_0660.gd
+          cp "$codec" "$RUNNER_TEMP/checkpoint-borrowed-codec-original.gd"
+          trap 'cp "$RUNNER_TEMP/checkpoint-borrowed-original.gd" "$src"; cp "$RUNNER_TEMP/checkpoint-borrowed-codec-original.gd" "$codec"' EXIT
+          python3 - <<'PY'
+          import os,pathlib
+          codec=pathlib.Path("scripts/core/race_state_codec_0660.gd")
+          c=codec.read_text()
+          anchor="static func capture(race) -> Dictionary:\n"
+          assert c.count(anchor)==1
+          codec.write_text(c.replace(anchor,"# Experimental diagnostic; borrowed containers must not leave synchronous encoding.\nstatic func _probe_capture_borrowed(race) -> Dictionary:\n\tvar state := {\"schema\": SCHEMA, \"engine\": fields(race, EXCLUDED, false), \"rng\": {\"seed\": race.rng.seed, \"state\": race.rng.state}}\n\tfor child in CHILDREN: state[child] = fields(race.get(child), [], false)\n\treturn state\n\n"+anchor))
+          p=pathlib.Path("scripts/core/race_replay_0660.gd")
+          source=p.read_text()
+          for old,new in [["func _packed_checkpoint(legacy: Dictionary) -> Dictionary:\n","# Temporary hosted profiling only; these fields are not part of race state.\nvar _probe_serial_us: int = 0\nvar _probe_compress_us: int = 0\nvar _probe_raw_bytes: int = 0\nvar _probe_packed_bytes: int = 0\n\nfunc _packed_checkpoint(legacy: Dictionary) -> Dictionary:\n"],["\tvar raw: PackedByteArray = var_to_bytes(legacy.state)\n\tvar compressed: PackedByteArray = raw.compress(CHECKPOINT_CODEC)\n","\tvar probe_started: int = Time.get_ticks_usec()\n\tvar raw: PackedByteArray = var_to_bytes(legacy.state)\n\t_probe_serial_us = Time.get_ticks_usec()-probe_started\n\tprobe_started = Time.get_ticks_usec()\n\tvar compressed: PackedByteArray = raw.compress(CHECKPOINT_CODEC)\n\t_probe_compress_us = Time.get_ticks_usec()-probe_started\n\t_probe_raw_bytes = raw.size()\n\t_probe_packed_bytes = compressed.size()\n"],["\t\t\tcheckpoints.append(_packed_checkpoint(checkpoint()))\n","\t\t\tvar static_before: int = OS.get_static_memory_usage()\n\t\t\tvar count_before: int = checkpoints.size()\n\t\t\tvar phase_start: int = Time.get_ticks_usec()\n\t\t\tvar snapshot: Dictionary = {\"tick\":tick,\"cursor\":cursor,\"state\":Codec._probe_capture_borrowed(race),\"policy\":policy.duplicate(true)}\n\t\t\tvar capture_us: int = Time.get_ticks_usec()-phase_start\n\t\t\tphase_start = Time.get_ticks_usec()\n\t\t\tvar packed: Dictionary = _packed_checkpoint(snapshot)\n\t\t\tif not packed.has(\"packed_state\"):\n\t\t\t\tpush_error(\"APEX borrowed checkpoint compression failed\")\n\t\t\t\treturn false\n\t\t\tcheckpoints.append(packed)\n\t\t\tvar packing_us: int = Time.get_ticks_usec()-phase_start\n\t\t\tphase_start = Time.get_ticks_usec()\n\t\t\tsnapshot = {}\n\t\t\tvar release_us: int = Time.get_ticks_usec()-phase_start\n\t\t\tvar retention_start: int = Time.get_ticks_usec()\n"],["\t\t\t\tcheckpoints.remove_at(remove_index)\n","\t\t\t\tcheckpoints.remove_at(remove_index)\n\t\t\tvar retention_us: int = Time.get_ticks_usec()-retention_start\n\t\t\tvar static_after: int = OS.get_static_memory_usage()\n\t\t\t# Outside the measured phase: compare against the unmodified detached capture.\n\t\t\tvar reference: PackedByteArray = var_to_bytes(Codec.capture(race))\n\t\t\tvar restored_bytes: PackedByteArray = checkpoints[-1].packed_state.decompress(int(checkpoints[-1].state_bytes), CHECKPOINT_CODEC)\n\t\t\tif reference != restored_bytes or var_to_bytes(checkpoints[-1].policy)!=var_to_bytes(policy) or int(checkpoints[-1].tick)!=tick or int(checkpoints[-1].cursor)!=cursor:\n\t\t\t\tpush_error(\"APEX borrowed checkpoint bytes differ\")\n\t\t\t\treturn false\n\t\t\tprint(\"APEX_CHECKPOINT_PHASE \",JSON.stringify({\"tick\":tick,\"capture_us\":capture_us,\"packing_us\":packing_us,\"serialize_us\":_probe_serial_us,\"compress_us\":_probe_compress_us,\"release_us\":release_us,\"retention_us\":retention_us,\"raw_bytes\":_probe_raw_bytes,\"packed_bytes\":_probe_packed_bytes,\"count_before\":count_before,\"count_after\":checkpoints.size(),\"static_before\":static_before,\"static_after\":static_after,\"legacy_bytes_equal\":true}))\n"]]:
+              assert source.count(old)==1
+              source=source.replace(old,new)
+          p.write_text(source)
+          original=pathlib.Path(os.environ["GITHUB_WORKSPACE"])/"hub/benchmarks/full_race_monza.gd"
+          harness=original.read_text()
+          anchor="\t\tif smoke:\n"
+          assert harness.count(anchor)==1
+          with (pathlib.Path(os.environ["RUNNER_TEMP"])/"checkpoint-borrowed3000.gd").open("x") as out:
+              out.write(harness.replace(anchor,"\t\tif session.tick >= 3000:\n\t\t\thost.set_process(false)\n\t\t\tactive = false\n\t\t\tif session.hashes.size()!=session.tick or session.cursor!=2:\n\t\t\t\tfail(\"profile trace coverage\")\n\t\t\t\treturn\n\t\t\tvar anchors: Array = []\n\t\t\tfor cp in session.checkpoints:\n\t\t\t\tanchors.append(int(cp.tick))\n\t\t\tprint(\"APEX_CHECKPOINT_PREFIX \",JSON.stringify({\"ticks\":session.tick,\"initial_hash\":initial_hash,\"command_hash\":command_hash,\"hashes\":Array(session.hashes),\"anchors\":anchors,\"memory_samples\":memory_samples,\"full_race\":false}))\n\t\t\tquit(0)\n\t\t\treturn\n"+anchor))
+          PY
+          script="$RUNNER_TEMP/checkpoint-borrowed3000.gd"
+          timeout 30s godot --headless --path . --check-only --script "$script" > "$RUNNER_TEMP/checkpoint-borrowed-parse.log" 2>&1 || { cat "$RUNNER_TEMP/checkpoint-borrowed-parse.log"; exit 1; }
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:)' "$RUNNER_TEMP/checkpoint-borrowed-parse.log"; then cat "$RUNNER_TEMP/checkpoint-borrowed-parse.log"; exit 1; fi
+          export APEX_FULL_RACE_MODE=headless APEX_FULL_RACE_APPROVED=1
+          timeout --kill-after=5s 240s godot --headless --path . --script "$script" > "$RUNNER_TEMP/checkpoint-borrowed3000.log" 2>&1 || { tail -n 30 "$RUNNER_TEMP/checkpoint-borrowed3000.log"; exit 1; }
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:|APEX_FULL_RACE_BLOCKED)' "$RUNNER_TEMP/checkpoint-borrowed3000.log"; then tail -n 30 "$RUNNER_TEMP/checkpoint-borrowed3000.log"; exit 1; fi
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,statistics,zipfile
+          t=pathlib.Path(os.environ["RUNNER_TEMP"])
+          with zipfile.ZipFile(t/"extended-baseline.zip") as z:
+              assert z.namelist()==["trace.json"] and z.getinfo("trace.json").file_size<=8000000
+              baseline=json.loads(z.read("trace.json"))
+          payload=dict(baseline)
+          claimed=payload.pop("report_sha256")
+          assert hashlib.sha256(json.dumps(payload,sort_keys=True,ensure_ascii=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()==claimed=="5c1172f618432effaa74ac96a2a5d3250a738472276dbe04b19eb6546d62ef84"
+          lines=(t/"checkpoint-borrowed3000.log").read_text().splitlines()
+          def read(marker):
+              return [json.loads(x[len(marker):]) for x in lines if x.startswith(marker)]
+          trace=read("APEX_CHECKPOINT_PREFIX ")
+          rows=read("APEX_CHECKPOINT_PHASE ")
+          assert len(trace)==1
+          r=trace[0]
+          assert 3000<=r["ticks"]<=3015 and len(r["hashes"])==r["ticks"]
+          assert all(r[k]==baseline[k] for k in ("initial_hash","command_hash"))
+          assert r["hashes"]==baseline["hashes"][:r["ticks"]]
+          assert [x["tick"] for x in rows]==list(range(300,3001,300))
+          assert len(r["anchors"])==9 and r["anchors"][0]==0 and r["anchors"][-1]==3000
+          phases=("capture_us","packing_us","serialize_us","compress_us","release_us","retention_us")
+          for x in rows:
+              assert all(type(x[k]) is int and x[k]>=0 for k in phases)
+              assert x["packing_us"]>=x["serialize_us"]+x["compress_us"]
+              assert 0<x["packed_bytes"]<=x["raw_bytes"]
+              assert x["count_after"]==min(9,x["count_before"]+1)
+          assert any(x["count_before"]==9 for x in rows)
+          assert all(x["legacy_bytes_equal"] is True for x in rows)
+          control=json.loads((t/"checkpoint-profile-public/report.json").read_text())
+          assert control["game_sha"]=="e15efce341fb417a499a97a4d7eba77891f6f152" and control["first_divergence"] is None
+          assert r["anchors"]==control["anchors"]
+          assert [(x["tick"],x["raw_bytes"],x["packed_bytes"],x["count_after"]) for x in rows]==[(x["tick"],x["raw_bytes"],x["packed_bytes"],x["count_after"]) for x in control["rows"]]
+          def total(row):
+              return sum(row[k] for k in ("capture_us","packing_us","release_us","retention_us"))
+          comparisons=[{"tick":x["tick"],"control_us":total(y),"candidate_us":total(x),"capture_control_us":y["capture_us"],"capture_candidate_us":x["capture_us"],"release_control_us":y["release_us"],"release_candidate_us":x["release_us"]} for x,y in zip(rows,control["rows"])]
+          control_total=sum(x["control_us"] for x in comparisons)
+          candidate_total=sum(x["candidate_us"] for x in comparisons)
+          assert control_total>0 and candidate_total>0
+          summary={k:{"median":statistics.median(x[k] for x in rows),"max":max(x[k] for x in rows)} for k in phases}
+          report={"schema":1,"scope":"instrumented hosted headless; not physical latency or allocation attribution","game_sha":"e15efce341fb417a499a97a4d7eba77891f6f152","ticks":r["ticks"],"first_divergence":None,"rows":rows,"summary":summary,"anchors":r["anchors"],"memory_samples":r["memory_samples"],"full_race":False,"allocation_attribution":"NOT_RUN","physical_render":"NOT_RUN"}
+          report["comparison"]={"rows":comparisons,"control_total_us":control_total,"candidate_total_us":candidate_total,"relative_reduction":1-candidate_total/control_total,"byte_equivalence":"PASS","performance_scope":"single paired hosted headless measurement; no physical FPS claim","reference_validation_overhead_excluded":True}
+          out=t/"checkpoint-borrowed-public"
+          out.mkdir()
+          with (out/"report.json").open("x") as f:
+              json.dump(report,f,indent=2)
+          print("APEX_CHECKPOINT_BORROWED_OBSERVED",json.dumps({k:v for k,v in report.items() if k!="memory_samples"}))
+          PY
+          cp "$RUNNER_TEMP/checkpoint-borrowed-original.gd" "$src"
+          cp "$RUNNER_TEMP/checkpoint-borrowed-codec-original.gd" "$codec"
+          trap - EXIT
+          git diff --exit-code HEAD --
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Retain public borrowed checkpoint comparison
+        if: github.head_ref == 'feature/hardware-benchmark-suite-3-2-5' || github.ref == 'refs/heads/feature/hardware-benchmark-suite-3-2-5'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: monza-checkpoint-borrowed-3000
+          path: ${{ runner.temp }}/checkpoint-borrowed-public/
+          retention-days: 7
+          if-no-files-found: error
+      - name: Checkout exact periodic encoding candidate
+        if: github.head_ref == 'feature/hardware-benchmark-suite-3-2-5' || github.ref == 'refs/heads/feature/hardware-benchmark-suite-3-2-5'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Jugadru/APEX-Simulation
+          ref: d89cf6efad5436d3a2f306bb4aef474fd5fad303
+          path: encoding-candidate
+          persist-credentials: false
+      - name: Validate exact encoding candidate with wet replay regression and dry official trace
+        if: github.head_ref == 'feature/hardware-benchmark-suite-3-2-5' || github.ref == 'refs/heads/feature/hardware-benchmark-suite-3-2-5'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/encoding-candidate"
+          test "$(git rev-parse HEAD)" = d89cf6efad5436d3a2f306bb4aef474fd5fad303
+          test -z "$(git status --porcelain --untracked-files=no)"
+          export XDG_DATA_HOME="$RUNNER_TEMP/encoding-data"
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/encoding-config"
+          export XDG_CACHE_HOME="$RUNNER_TEMP/encoding-cache"
+          mkdir -m 700 "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
+          godot --version | grep -F '4.7.2.stable.official.ed1daf0bf'
+          timeout 240s godot --headless --single-threaded-scene --path . --import > "$RUNNER_TEMP/encoding-import.log" 2>&1 || { tail -n 100 "$RUNNER_TEMP/encoding-import.log"; exit 1; }
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:)' "$RUNNER_TEMP/encoding-import.log"; then tail -n 100 "$RUNNER_TEMP/encoding-import.log"; exit 1; fi
+          APEX_FAST_LAB=1 bash tools/apex_ci_isolated_test.sh replay_0660_test.gd > "$RUNNER_TEMP/encoding-replay.log" 2>&1 || { tail -n 100 "$RUNNER_TEMP/encoding-replay.log"; exit 1; }
+          tail -n 30 "$RUNNER_TEMP/encoding-replay.log"
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:)' "$RUNNER_TEMP/encoding-replay.log"; then exit 1; fi
+          grep -Fx CHECKPOINT_ENCODING_047_PASS "$RUNNER_TEMP/encoding-replay.log"
+          grep -F 'REPLAY_UNIT_PASS ' "$RUNNER_TEMP/encoding-replay.log"
+          # The legacy regression writes its public fixture report into a tracked
+          # path. Verify that this is the ONLY modified tracked file, validate
+          # and retain the generated report privately in runner temp, then
+          # restore exactly that original file. Keep the final clean-tree gate.
+          python3 - <<'PY'
+          import json,os,pathlib,subprocess
+          report=pathlib.Path("qa/replay_0660/unit.json")
+          changed=subprocess.check_output(["git","diff","--name-only","-z","HEAD","--"]).split(b"\x00")
+          assert {x.decode() for x in changed if x}=={report.as_posix()}
+          row=json.loads(report.read_text())
+          assert row["pass"] is True and row["ticks"]==200
+          assert row["speeds"]==[1,2,5,10,16,32]
+          assert row["checkpoint_bytes"]>0 and row["replay_bytes"]>0
+          tmp=pathlib.Path(os.environ["RUNNER_TEMP"])/"encoding-wet-unit.json"
+          with tmp.open("xb") as out:
+              out.write(report.read_bytes())
+          report.write_bytes(subprocess.check_output(["git","show","HEAD:"+report.as_posix()]))
+          PY
+          git diff --exit-code HEAD --
+          test -z "$(git status --porcelain --untracked-files=no)"
+          python3 - <<'PY'
+          import os,pathlib
+          tmp=pathlib.Path(os.environ["RUNNER_TEMP"])
+          src=pathlib.Path(os.environ["GITHUB_WORKSPACE"])/"hub/benchmarks/full_race_monza.gd"
+          source=src.read_text()
+          anchor="\t\tif smoke:\n"
+          assert source.count(anchor)==1
+          with (tmp/"encoding3000.gd").open("x") as out:
+              out.write(source.replace(anchor,"\t\tif session.tick >= 3000:\n\t\t\thost.set_process(false)\n\t\t\tactive=false\n\t\t\tif session.hashes.size()!=session.tick or session.cursor!=2:\n\t\t\t\tfail(\"candidate trace coverage\")\n\t\t\t\treturn\n\t\t\tvar anchors: Array=[]\n\t\t\tfor cp in session.checkpoints:\n\t\t\t\tanchors.append(int(cp.tick))\n\t\t\tvar replay = session.get_script().new()\n\t\t\tif not replay.load_data(session.export_data()):\n\t\t\t\tfail(\"candidate replay import\")\n\t\t\t\treturn\n\t\t\tfor target in [599,601,1199,1201,2999,3000,121,3000]:\n\t\t\t\tif not replay.seek(target) or Codec.sporting_hash(replay.race,replay.policy)!=session.hashes[target-1]:\n\t\t\t\t\tfail(\"candidate replay seek \"+str(target))\n\t\t\t\t\treturn\n\t\t\tprint(\"APEX_ENCODING_CANDIDATE_3000 \",JSON.stringify({\"ticks\":session.tick,\"initial_hash\":initial_hash,\"command_hash\":command_hash,\"hashes\":Array(session.hashes),\"anchors\":anchors,\"seeks\":8}))\n\t\t\tquit(0)\n\t\t\treturn\n"+anchor))
+          PY
+          script="$RUNNER_TEMP/encoding3000.gd"
+          timeout 30s godot --headless --path . --check-only --script "$script" > "$RUNNER_TEMP/encoding-parse.log" 2>&1 || { cat "$RUNNER_TEMP/encoding-parse.log"; exit 1; }
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:)' "$RUNNER_TEMP/encoding-parse.log"; then cat "$RUNNER_TEMP/encoding-parse.log"; exit 1; fi
+          export APEX_FULL_RACE_MODE=headless APEX_FULL_RACE_APPROVED=1
+          timeout --kill-after=5s 240s godot --headless --path . --script "$script" > "$RUNNER_TEMP/encoding3000.log" 2>&1 || { tail -n 30 "$RUNNER_TEMP/encoding3000.log"; exit 1; }
+          if grep -Eiq '(SCRIPT ERROR:|Parse Error:|^ERROR:|APEX_FULL_RACE_BLOCKED)' "$RUNNER_TEMP/encoding3000.log"; then tail -n 30 "$RUNNER_TEMP/encoding3000.log"; exit 1; fi
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,zipfile
+          t=pathlib.Path(os.environ["RUNNER_TEMP"])
+          with zipfile.ZipFile(t/"extended-baseline.zip") as z:
+              assert z.namelist()==["trace.json"] and z.getinfo("trace.json").file_size<=8000000
+              baseline=json.loads(z.read("trace.json"))
+          payload=dict(baseline)
+          claimed=payload.pop("report_sha256")
+          assert hashlib.sha256(json.dumps(payload,sort_keys=True,ensure_ascii=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()==claimed=="5c1172f618432effaa74ac96a2a5d3250a738472276dbe04b19eb6546d62ef84"
+          marker="APEX_ENCODING_CANDIDATE_3000 "
+          rows=[json.loads(l[len(marker):]) for l in (t/"encoding3000.log").read_text().splitlines() if l.startswith(marker)]
+          assert len(rows)==1
+          r=rows[0]
+          assert 3000<=r["ticks"]<=3015 and len(r["hashes"])==r["ticks"]
+          assert all(r[k]==baseline[k] for k in ("initial_hash","command_hash"))
+          assert r["hashes"]==baseline["hashes"][:r["ticks"]]
+          assert r["anchors"]==[0,600,1200,1500,1800,2100,2400,2700,3000] and r["seeks"]==8
+          print("APEX_ENCODING_CANDIDATE_OBSERVED",json.dumps({"game_sha":"d89cf6efad5436d3a2f306bb4aef474fd5fad303","ticks":r["ticks"],"first_divergence":None,"anchors":r["anchors"],"seeks":8,"wet_replay":"PASS","full_race":False,"game_fast":"separate"}))
+          PY
+          git diff --exit-code HEAD --
+          test -z "$(git status --porcelain --untracked-files=no)"

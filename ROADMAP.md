@@ -57,3 +57,5 @@ No phase begins solely because a folder exists. Test each increment independentl
 - 3.1.8: [Resource & Cost Control](docs/RESOURCE_COST_CONTROL.md): local admission and usage receipts; physical hardware benchmark remains separate.
 
 - 3.1.9: [External AI Integration Audit](docs/EXTERNAL_AI_INTEGRATION_AUDIT.md): bounded evidence audit; 3.2 physical hardware tests remain a separate gate.
+
+- 3.2.0–3.2.5: [Hardware benchmark suite](docs/HARDWARE_BENCHMARK_SUITE.md), delivered together at 3.2.5 by owner request. 3.2.6 hybrid comparison, 3.2.7 optimization, 3.2.8 performance memory and 3.2.9 final physical audit remain separate.

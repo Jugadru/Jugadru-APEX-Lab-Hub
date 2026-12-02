@@ -33,10 +33,14 @@ def summarize(row,department):
     ident(e["source_id"]);knowledge.sha(row["digest"])
     o.require(c["outcome"] in knowledge.OUTCOMES,"Invalid outcome")
     rev=knowledge.revisions(c["revisions"])
+    if e["kind"]=="department_plan":
+        o.require(c["outcome"]=="NOT_RUN" and c["execution_evidence"]=="NOT_RUN"
+                  and c["verification_scope"]==knowledge.PLAN_SCOPE,"Invalid planning evidence")
     # Only fixed fields: no objective, note, metric text, local path, code, raw logs or credentials.
     return {"memory_id":ident(row["id"]),"memory_sha256":row["digest"],"source_id":e["source_id"],
             "kind":e["kind"],"outcome":c["outcome"],"revisions":rev,
-            "scope":"historical evidence metadata; no new scientific or production approval"}
+            "scope":knowledge.PLAN_SCOPE if e["kind"]=="department_plan" else
+                    "historical evidence metadata; no new scientific or production approval"}
 
 class ReadOnlyMemory:
     def __init__(self,source):
@@ -104,6 +108,7 @@ class Advisory:
         if context["provider"]=="local_ai":
             local_ai.check_context(context)
             local_ai.check_binding(runtime)
+            if runtime["schema"]==2:local_ai.controller(context)
             plan["local_runtime"]=runtime
         else:
             o.require(runtime is None,"Runtime binding only for local AI")
@@ -183,7 +188,8 @@ class Advisory:
                 binding=row["plan"]["local_runtime"]
                 local_ai.check_context(row["plan"]["context"])
                 local_ai.check_binding(binding)
-                o.require(local_ai.bind(executable,model,binding["profile"])==binding,"Runtime/model digest mismatch")
+                if binding["schema"]==2:local_ai.controller(row["plan"]["context"])
+                o.require(local_ai.bind(executable,model,binding["profile"],binding["schema"]==2)==binding,"Runtime/model digest mismatch")
                 o.require(datetime.now(timezone.utc)<datetime.fromisoformat(row["approval"]["expires"]),"Approval expired during binding")
                 admission=resource_control.admit(binding,resource_control.probe(),resource_control.usage(db))
                 o.require(admission["status"]=="PASS","Local resource admission blocked")
@@ -223,6 +229,7 @@ def main():
     q=sub.add_parser("local-propose");q.add_argument("manifest",type=Path);q.add_argument("--source",required=True,type=Path)
     q.add_argument("--runtime",required=True,type=Path);q.add_argument("--model",required=True,type=Path)
     q.add_argument("--profile",choices=sorted(local_ai.PROFILES),required=True)
+    q.add_argument("--structured",action="store_true")
     q=sub.add_parser("local-run");q.add_argument("id");q.add_argument("--plan-sha256",required=True)
     q.add_argument("--runtime",required=True,type=Path);q.add_argument("--model",required=True,type=Path)
     q.add_argument("--trusted-runtime",action="store_true",required=True)
@@ -232,7 +239,7 @@ def main():
         h=Advisory(a.registry)
         if a.mode=="catalog":out=catalog()
         elif a.mode=="propose":out=h.propose(g.read_request(a.manifest),a.source)
-        elif a.mode=="local-propose":out=h.propose(g.read_request(a.manifest),a.source,local_ai.bind(a.runtime,a.model,a.profile))
+        elif a.mode=="local-propose":out=h.propose(g.read_request(a.manifest),a.source,local_ai.bind(a.runtime,a.model,a.profile,a.structured))
         elif a.mode=="local-run":out=h.run_local(a.id,a.plan_sha256,a.runtime,a.model)
         elif a.mode=="local-recover":out=h.recover_local(a.id)
         elif a.mode=="approve":out=h.approve(a.id,a.plan_sha256)
