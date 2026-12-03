@@ -6,6 +6,8 @@ import math
 from pathlib import Path
 import statistics
 import zipfile
+from . import full_race_review as original
+from . import orchestrator as o
 
 GAME="38785ffcade8a81d685309fd0f8ab0cff437136a"
 ZIP_SHA="8eb48112142f1e428c6670dc94e80d50f0ccbf5d5a9e0e688ea82c53f1585f52"
@@ -21,7 +23,7 @@ def baseline(path):
     require(hashlib.sha256(path.read_bytes()).hexdigest()==ZIP_SHA,"baseline ZIP digest")
     with zipfile.ZipFile(path) as z:
         require(z.namelist()==["trace.json"] and z.getinfo("trace.json").file_size<=8000000,"baseline archive")
-        b=json.loads(z.read("trace.json"))
+        b=json.loads(z.read("trace.json"),object_pairs_hook=o.unique_object,parse_constant=lambda _: (_ for _ in ()).throw(ValueError("Nonfinite JSON")))
     payload=dict(b)
     claimed=payload.pop("report_sha256")
     raw=json.dumps(payload,sort_keys=True,ensure_ascii=True,separators=(",",":"),allow_nan=False).encode()
@@ -34,33 +36,48 @@ def quantile(values,q):
 
 def validate(path,b):
     require(0<path.stat().st_size<=16000000,"probe size")
-    p=json.loads(path.read_text())
+    p,file_sha=original.load(path)
     require(p["kind"]=="APEX_UNIFIED_BOUNDED_PROBE_047" and p["schema"]==1 and p["expected_game_sha"]==GAME and p["full_race"] is False,"probe identity")
     require(p["variant"] in ("control","segmented") and p["mode"] in ("headless","render") and p["limit"] in (640,3000),"mode")
     require(p["geometry_sha256"]==PROFILE and p["godot_hash"].startswith("ed1daf0bf"),"runtime/profile")
     require(all(p[k]==b[k] for k in ("track","laps","seed","fixture","speed_requested","initial_hash","command_hash")),"input equivalence")
     n=p["ticks"]
     require(type(n) is int and p["limit"]<=n<=p["limit"]+15 and len(p["hashes"])==n,"coverage")
+    require(all(type(x) is str and original.HEX.fullmatch(x) for x in p["hashes"]) and type(p["archive_sha256"]) is str and original.HEX.fullmatch(p["archive_sha256"]),"hash format")
     first=next((i+1 for i,(a,c) in enumerate(zip(p["hashes"],b["hashes"])) if a!=c),None)
     require(p["sync_checked"]>0 and p["sync_mismatches"]==0,"handoff")
     expected=[0,300,600] if p["limit"]==640 else [0,600,1200,1500,1800,2100,2400,2700,3000]
     require(p["anchors"]==expected and p["segmented_checkpoints"]==(len(expected)-1 if p["variant"]=="segmented" else 0),"retention")
-    require(p["elapsed_usec"]>0 and p["compressed_payload_bytes"]>0 and p["archive_export_usec"]>=0,"measurement")
+    require(original.integer(p["elapsed_usec"],1,300100000) and original.integer(p["compressed_payload_bytes"],1,2**53) and original.integer(p["archive_export_usec"],0,2**53),"measurement")
+    require(original.integer(p["pid"],1,2**31-1) and original.integer(p["start_ticks"],1,2**63-1) and original.integer(p["start_uptime_ms"],1,2**63-1) and original.integer(p["end_uptime_ms"],p["start_uptime_ms"],2**63-1),"process identity")
     require([r[0] for r in p["seek_rows"]]==([299,301,599,601,121,640] if p["limit"]==640 else [599,601,1199,1201,2999,3000,121,3000]),"seek coverage")
     require(all(type(r[1]) is int and r[1]>=0 for r in p["seek_rows"]),"seek time")
     mem=p["memory_samples"]
-    require(len(mem)>=2 and all(type(x["rss_kib"]) is int and x["rss_kib"]>0 and x["hwm_kib"]>=x["rss_kib"] for x in mem),"memory")
+    require(isinstance(mem,list) and 2<=len(mem)<=3602,"memory samples")
+    last=-1
+    for x in mem:
+        require(original.integer(x["elapsed_usec"],last+1,p["elapsed_usec"]) and original.integer(x["rss_kib"],-1,2**53) and original.integer(x["hwm_kib"],-1,2**53) and original.integer(x["engine_video_memory_bytes"],0,2**53),"memory sample")
+        last=x["elapsed_usec"]
     gaps=[y["elapsed_usec"]-x["elapsed_usec"] for x,y in zip(mem,mem[1:])]
-    require(all(x>=0 for x in gaps),"memory order")
-    out={"mode":p["mode"],"variant":p["variant"],"ticks":n,"first_divergence":first,"sporting":"PASS" if first is None else "FAIL","wall_usec":p["elapsed_usec"],"payload_bytes":p["compressed_payload_bytes"],"rss_peak_sample_kib":max(x["rss_kib"] for x in mem),"hwm_peak_kib":max(x["hwm_kib"] for x in mem),"memory_max_gap_usec":max(gaps),"memory_coverage":"OBSERVED" if max(gaps)<=2000000 else "INCONCLUSIVE","archive_sha256":p["archive_sha256"],"archive_export_usec":p["archive_export_usec"],"seek_median_usec":statistics.median(r[1] for r in p["seek_rows"])}
+    complete=mem[0]["elapsed_usec"]==0 and last==p["elapsed_usec"] and max(gaps)<=2000000 and all(x["rss_kib"]>0 and x["hwm_kib"]>=x["rss_kib"] for x in mem)
+    out={"mode":p["mode"],"variant":p["variant"],"ticks":n,"first_divergence":first,"sporting":"PASS" if first is None else "FAIL","wall_usec":p["elapsed_usec"],"payload_bytes":p["compressed_payload_bytes"],"rss_peak_sample_kib":max(x["rss_kib"] for x in mem),"hwm_peak_kib":max(x["hwm_kib"] for x in mem),"memory_max_gap_usec":max(gaps),"memory_coverage":"OBSERVED" if complete else "INCONCLUSIVE","receipt_sha256":file_sha,"peak_engine_video_memory_bytes":max(x["engine_video_memory_bytes"] for x in mem),"archive_sha256":p["archive_sha256"],"archive_export_usec":p["archive_export_usec"],"seek_median_usec":statistics.median(r[1] for r in p["seek_rows"])}
     if p["mode"]=="render":
         frames=p["frames"]
-        require(p["viewport"]==[1920,1080] and len(frames)>0 and p["world_draw_frames"]==len(frames)+1==p["sync_checked"],"render coverage")
-        require(all(len(r)==3 and all(type(x) is int for x in r) and r[0]>0 and r[2]>0 and 0<=r[1]<=n for r in frames),"frame rows")
-        ms=[r[0]/1000 for r in frames]
-        out.update(fps=1000*len(ms)/sum(ms),p50_ms=quantile(ms,.5),p95_ms=quantile(ms,.95),p99_ms=quantile(ms,.99),max_ms=max(ms))
+        require(p["display"].lower() not in ("","headless") and p["renderer"]=="forward_plus" and bool(p["adapter"]) and p["viewport"]==[1920,1080] and isinstance(frames,list) and 2<=len(frames)<=500000,"render metadata")
+        first_tick=p["first_draw_tick"]
+        require(original.integer(first_tick,0,min(16,n)),"first draw tick")
+        previous=first_tick
+        for row in frames:
+            require(isinstance(row,list) and len(row)==3 and original.integer(row[0],1,p["elapsed_usec"]) and original.integer(row[1],previous,n) and original.integer(row[2],1,10000000),"frame sequence")
+            previous=row[1]
+        zero=int(first_tick==0)+sum(row[1]==0 for row in frames)
+        require(original.integer(p["zero_tick_draws"],0,len(frames)+1) and p["zero_tick_draws"]==zero and p["world_draw_frames"]==len(frames)+1==p["sync_checked"]+zero,"render handoff coverage")
+        total=sum(row[0] for row in frames)
+        require(.95*p["elapsed_usec"]<=total<=p["elapsed_usec"] and previous>=n-16,"render interval coverage")
+        ms=[row[0]/1000 for row in frames]
+        out.update(fps=1000*len(ms)/sum(ms),p50_ms=quantile(ms,.5),p95_ms=quantile(ms,.95),p99_ms=quantile(ms,.99),max_ms=max(ms),frame_coverage=total/p["elapsed_usec"],zero_tick_draws=zero)
     else:
-        require(not p["frames"],"headless frame rows")
+        require(p["display"].lower()=="headless" and not p["frames"] and p["first_draw_tick"]==-1 and p["zero_tick_draws"]==0 and p["world_draw_frames"]==0 and p["sync_checked"]==1,"headless evidence")
     return p,out
 
 def main():

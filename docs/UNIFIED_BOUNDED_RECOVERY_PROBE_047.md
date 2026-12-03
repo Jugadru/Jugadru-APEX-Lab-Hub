@@ -30,3 +30,5 @@ handoff counters. Different tick counts make the paired wall-time comparison
 inconclusive. Runtime/source identity is an external gate, memory is sampled,
 GPU adapter metadata is not independent physical VRAM verification. No
 automatic promotion or release. The script and reviewer have not been run.
+
+Pre-execution review: restore the original 95% minimum frame-interval coverage, monotonically ordered ticks and Forward+ validation. Record tick-zero draws explicitly (no completed sporting tick yet), require every later draw to have a handoff check, and retain PID/start ticks/uptime for external correlation. The reviewer records input file SHA-256, sampled memory endpoints and gaps; it does not authenticate process metadata or physical VRAM. No runtime test was executed for these changes.

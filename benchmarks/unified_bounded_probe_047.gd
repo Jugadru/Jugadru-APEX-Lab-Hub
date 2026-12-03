@@ -21,6 +21,7 @@ var race_start_usec: int = 0
 var sync_checked: int = 0
 var sync_mismatches: int = 0
 var world_draw_frames: int = 0
+var zero_tick_draws: int = 0
 var process_start_ticks: int = -1
 var race_start_uptime_ms: int = -1
 
@@ -83,6 +84,7 @@ func post_draw() -> void:
 	if not active: return
 	var now := Time.get_ticks_usec()
 	var tick: int = host.replay_session.tick
+	if tick==0: zero_tick_draws+=1
 	sync_sample(tick)
 	if host.world_viewport.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE,Viewport.RENDER_INFO_DRAW_CALLS_IN_FRAME)>0:
 		world_draw_frames+=1
@@ -200,7 +202,8 @@ func run() -> void:
 			host.set_process(false)
 			active=false
 			var elapsed: int=Time.get_ticks_usec()-start
-			memory_sample(start+elapsed)
+			if memory_samples[-1].elapsed_usec!=elapsed: memory_sample(start+elapsed)
+			var end_uptime_ms: int=uptime_ms()
 			if host.race.finished or session.tick>limit+15 or session.hashes.size()!=session.tick or session.cursor!=2 or session.commands.size()!=2 or host.race.cars.size()!=24:
 				fail("bounded trace coverage")
 				return
@@ -208,7 +211,7 @@ func run() -> void:
 			if sync_checked<1 or sync_mismatches!=0 or process_start_ticks<=0 or race_start_uptime_ms<0:
 				fail("handoff or process counters")
 				return
-			if render and (frame_rows.is_empty() or world_draw_frames!=frame_rows.size()+1 or sync_checked!=world_draw_frames):
+			if render and (frame_rows.is_empty() or world_draw_frames!=frame_rows.size()+1 or sync_checked+zero_tick_draws!=world_draw_frames):
 				fail("render coverage")
 				return
 			for row in frame_rows:
@@ -250,7 +253,7 @@ func run() -> void:
 					fail("seek "+str(target))
 					return
 				seek_rows.append([target,Time.get_ticks_usec()-seek_start])
-			var report: Dictionary={"schema":1,"kind":"APEX_UNIFIED_BOUNDED_PROBE_047","expected_game_sha":"38785ffcade8a81d685309fd0f8ab0cff437136a","mode":mode,"variant":variant,"limit":limit,"ticks":session.tick,"track":"ITA","laps":53,"seed":660,"fixture":"stock_ui_v1","speed_requested":32,"initial_hash":initial_hash,"command_hash":command_hash,"geometry_sha256":profile_digest,"hashes":Array(session.hashes),"elapsed_usec":elapsed,"frames":frame_rows,"first_draw_tick":first_tick,"anchors":anchors,"compressed_payload_bytes":packed_bytes,"segmented_checkpoints":segmented_count,"archive_sha256":archive_digest,"archive_export_usec":archive_us,"seek_rows":seek_rows,"godot_hash":str(version.hash),"display":DisplayServer.get_name(),"renderer":RenderingServer.get_current_rendering_method(),"adapter":RenderingServer.get_video_adapter_name(),"vendor":RenderingServer.get_video_adapter_vendor(),"viewport":[root.size.x,root.size.y],"world_viewport":[host.world_viewport.size.x,host.world_viewport.size.y],"memory_samples":memory_samples,"sync_checked":sync_checked,"sync_mismatches":sync_mismatches,"world_draw_frames":world_draw_frames,"full_race":false,"physical_gpu_independently_verified":false}
+			var report: Dictionary={"schema":1,"kind":"APEX_UNIFIED_BOUNDED_PROBE_047","expected_game_sha":"38785ffcade8a81d685309fd0f8ab0cff437136a","mode":mode,"variant":variant,"limit":limit,"ticks":session.tick,"track":"ITA","laps":53,"seed":660,"fixture":"stock_ui_v1","speed_requested":32,"initial_hash":initial_hash,"command_hash":command_hash,"geometry_sha256":profile_digest,"hashes":Array(session.hashes),"elapsed_usec":elapsed,"frames":frame_rows,"first_draw_tick":first_tick,"anchors":anchors,"compressed_payload_bytes":packed_bytes,"segmented_checkpoints":segmented_count,"archive_sha256":archive_digest,"archive_export_usec":archive_us,"seek_rows":seek_rows,"godot_hash":str(version.hash),"display":DisplayServer.get_name(),"renderer":RenderingServer.get_current_rendering_method(),"adapter":RenderingServer.get_video_adapter_name(),"vendor":RenderingServer.get_video_adapter_vendor(),"viewport":[root.size.x,root.size.y],"world_viewport":[host.world_viewport.size.x,host.world_viewport.size.y],"memory_samples":memory_samples,"pid":OS.get_process_id(),"start_ticks":process_start_ticks,"start_uptime_ms":race_start_uptime_ms,"end_uptime_ms":end_uptime_ms,"zero_tick_draws":zero_tick_draws,"sync_checked":sync_checked,"sync_mismatches":sync_mismatches,"world_draw_frames":world_draw_frames,"full_race":false,"physical_gpu_independently_verified":false}
 			var out:=FileAccess.open(OUTPUT,FileAccess.WRITE)
 			if out==null:
 				fail("report write")
