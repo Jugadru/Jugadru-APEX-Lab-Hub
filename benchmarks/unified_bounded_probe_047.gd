@@ -4,6 +4,7 @@ extends SceneTree
 # Drive the actual main scene, never call RaceEngine.step or replace its scheduler.
 const Fixture = preload("res://tests/motion_fixture_09173.gd")
 const Codec = preload("res://scripts/core/race_state_codec_0660.gd")
+const Perf = preload("res://scripts/debug/apex_perf_trace_0657.gd")
 const MAX_FRAMES := 500000
 const MAX_TICKS := 3016
 const MAX_WALL_USEC := 300000000
@@ -30,6 +31,19 @@ var warmup_draws: int = 0
 var warmup_first_usec: int = -1
 var warmup_last_usec: int = -1
 var first_race_draw_usec: int = -1
+var startup_profile := false
+var startup_events: Array = []
+var startup_snapshots: Array = []
+
+func startup_event(label: String) -> void:
+	if not startup_profile or not active or startup_events.size()>=64: return
+	startup_events.append({"event":label,"elapsed_usec":Time.get_ticks_usec()-race_start_usec,"tick":host.replay_session.tick})
+
+func startup_pre_draw() -> void:
+	startup_event("pre_draw")
+
+func startup_process() -> void:
+	startup_event("process_frame")
 
 func proc_start_ticks() -> int:
 	var file := FileAccess.open("/proc/self/stat",FileAccess.READ)
@@ -99,6 +113,11 @@ func post_draw() -> void:
 	if not active: return
 	var now := Time.get_ticks_usec()
 	var tick: int = host.replay_session.tick
+	if startup_profile and startup_snapshots.size()<8:
+		startup_event("post_draw")
+		startup_snapshots.append({"tick":tick,"elapsed_usec":now-race_start_usec,"profile":Perf.snapshot()})
+		Perf.reset({"phase":"next_draw"})
+		if startup_snapshots.size()==8: Perf.set_enabled(false)
 	if tick==0: zero_tick_draws+=1
 	sync_sample(tick)
 	if host.world_viewport.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE,Viewport.RENDER_INFO_DRAW_CALLS_IN_FRAME)>0:
@@ -124,6 +143,10 @@ func run() -> void:
 		fail("explicit bounded probe mode, variant, ticks and approval required")
 		return
 	var warm_requested := OS.get_environment("APEX_RECOVERY_PROBE_WARM_RENDER") == "1"
+	startup_profile=OS.get_environment("APEX_RECOVERY_PROBE_STARTUP_PROFILE")=="1"
+	if startup_profile and (not warm_requested or variant!="control" or limit_text!="640"):
+		fail("startup profiling requires warm control 640")
+		return
 	if warm_requested and mode!="render":
 		fail("warm render requires graphical mode")
 		return
@@ -204,6 +227,12 @@ func run() -> void:
 	next_memory_usec=start
 	memory_sample(start)
 	active = render
+	if startup_profile:
+		Perf.reset({"phase":"race_start"})
+		Perf.set_enabled(true)
+		RenderingServer.frame_pre_draw.connect(startup_pre_draw)
+		process_frame.connect(startup_process)
+		startup_event("before_enable")
 	host.race.running = true
 	host.set_process(true)
 	while not host.race.finished:
@@ -240,6 +269,7 @@ func run() -> void:
 		if session.tick>=limit:
 			host.set_process(false)
 			active=false
+			if startup_profile: Perf.set_enabled(false)
 			var elapsed: int=Time.get_ticks_usec()-start
 			if memory_samples[-1].elapsed_usec!=elapsed: memory_sample(start+elapsed)
 			var end_uptime_ms: int=uptime_ms()
@@ -296,6 +326,8 @@ func run() -> void:
 			if warm_requested:
 				report["schema"]=2
 				report["warm_render"]={"setup_usec":warmup_start_usec-prepare_start_usec,"warmup_usec":warmup_end_usec-warmup_start_usec,"warmup_draws":warmup_draws,"warmup_first_draw_usec":warmup_first_usec-warmup_start_usec,"warmup_last_draw_usec":warmup_last_usec-warmup_start_usec,"first_draw_usec":first_race_draw_usec-start,"last_draw_usec":previous_usec-start,"prepare_to_end_usec":start+elapsed-prepare_start_usec}
+			if startup_profile:
+				report["startup_diagnostic"]={"events":startup_events,"draw_profiles":startup_snapshots,"overhead":"instrumented; not a performance acceptance run"}
 			var out:=FileAccess.open(OUTPUT,FileAccess.WRITE)
 			if out==null:
 				fail("report write")
