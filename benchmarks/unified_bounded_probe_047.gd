@@ -30,6 +30,16 @@ var warmup_draws: int = 0
 var warmup_first_usec: int = -1
 var warmup_last_usec: int = -1
 var first_race_draw_usec: int = -1
+var grid_prepare := false
+var grid_ready_usec: int = -1
+var warmup_start_clock: int = 0
+var grid_prepared_models: int = 0
+var grid_initial_models: int = -1
+var grid_draw_intervals: Array = []
+var grid_previous_draw_usec: int = -1
+
+func grid_ready() -> bool:
+	return host.presentation_race==host.race and host.presented_3d_active and host.presented_3d_revision==host.presentation.revision and host.world_view.live_cars.size()==24 and host.world_view.marker_cache.size()==24 and host.presentation.completed_targets.size()==24
 
 func proc_start_ticks() -> int:
 	var file := FileAccess.open("/proc/self/stat",FileAccess.READ)
@@ -88,13 +98,23 @@ func fail(reason: String) -> void:
 
 func post_draw() -> void:
 	if warming:
-		if host.replay_session.tick == 0 and host.world_viewport.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE,Viewport.RENDER_INFO_DRAW_CALLS_IN_FRAME)>0:
+		if host.replay_session.tick == 0 and host.world_viewport.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE,Viewport.RENDER_INFO_DRAW_CALLS_IN_FRAME)>0 and (not grid_prepare or grid_ready()):
 			var sample_usec := Time.get_ticks_usec()
+			if grid_prepare:
+				if grid_ready_usec<0: grid_ready_usec=sample_usec-warmup_start_clock
+				if grid_previous_draw_usec>=0: grid_draw_intervals.append(sample_usec-grid_previous_draw_usec)
+				grid_previous_draw_usec=sample_usec
+				grid_prepared_models=host.world_view.live_cars.size()
 			if warmup_first_usec < 0: warmup_first_usec=sample_usec
 			warmup_last_usec=sample_usec
 			warmup_draws+=1
 		else:
 			warmup_draws=0
+			if grid_prepare:
+				warmup_first_usec=-1
+				warmup_last_usec=-1
+				grid_previous_draw_usec=-1
+				grid_draw_intervals.clear()
 		return
 	if not active: return
 	var now := Time.get_ticks_usec()
@@ -124,6 +144,10 @@ func run() -> void:
 		fail("explicit bounded probe mode, variant, ticks and approval required")
 		return
 	var warm_requested := OS.get_environment("APEX_RECOVERY_PROBE_WARM_RENDER") == "1"
+	grid_prepare=OS.get_environment("APEX_RECOVERY_PROBE_GRID_PREPARE")=="1"
+	if grid_prepare and (not warm_requested or mode!="render"):
+		fail("grid prepare requires warm render")
+		return
 	if warm_requested and mode!="render":
 		fail("warm render requires graphical mode")
 		return
@@ -185,6 +209,14 @@ func run() -> void:
 	if warm_requested:
 		host.set_process(false)
 		warmup_start_usec=Time.get_ticks_usec()
+		warmup_start_clock=warmup_start_usec
+		if grid_prepare:
+			if host.race.running or session.tick!=0:
+				fail("grid requires paused initial race")
+				return
+			grid_initial_models=host.world_view.live_cars.size()
+			# Normal presentation path; no manual step or simulated warmup ticks.
+			host.set_process(true)
 		warming=true
 		while warmup_draws<3:
 			await process_frame
@@ -193,6 +225,11 @@ func run() -> void:
 				fail("warm render preparation failed")
 				return
 		warming=false
+		if grid_prepare:
+			host.set_process(false)
+			if host.race.running or not grid_ready() or grid_prepared_models!=24 or grid_ready_usec<0:
+				fail("grid not ready")
+				return
 		warmup_end_usec=Time.get_ticks_usec()
 		if session.tick!=0 or Codec.sporting_hash(host.race,session.policy)!=initial_hash or JSON.stringify(session.commands).sha256_text()!=command_hash:
 			fail("warm render changed initial state")
@@ -296,6 +333,8 @@ func run() -> void:
 			if warm_requested:
 				report["schema"]=2
 				report["warm_render"]={"setup_usec":warmup_start_usec-prepare_start_usec,"warmup_usec":warmup_end_usec-warmup_start_usec,"warmup_draws":warmup_draws,"warmup_first_draw_usec":warmup_first_usec-warmup_start_usec,"warmup_last_draw_usec":warmup_last_usec-warmup_start_usec,"first_draw_usec":first_race_draw_usec-start,"last_draw_usec":previous_usec-start,"prepare_to_end_usec":start+elapsed-prepare_start_usec}
+			if grid_prepare:
+				report["grid_prepare"]={"initial_models":grid_initial_models,"prepared_models":grid_prepared_models,"ready_usec":grid_ready_usec,"draw_intervals_usec":grid_draw_intervals,"sporting_tick":0,"initial_state_verified":true}
 			var out:=FileAccess.open(OUTPUT,FileAccess.WRITE)
 			if out==null:
 				fail("report write")
