@@ -32,3 +32,8 @@ GPU adapter metadata is not independent physical VRAM verification. No
 automatic promotion or release. The script and reviewer have not been run.
 
 Pre-execution review: restore the original 95% minimum frame-interval coverage, monotonically ordered ticks and Forward+ validation. Record tick-zero draws explicitly (no completed sporting tick yet), require every later draw to have a handoff check, and retain PID/start ticks/uptime for external correlation. The reviewer records input file SHA-256, sampled memory endpoints and gaps; it does not authenticate process metadata or physical VRAM. No runtime test was executed for these changes.
+
+## Explicit warm-render diagnostic (schema 2)
+
+The original cold schema-1 measurement and 95% coverage gate remain unchanged.
+For an explicitly authorized separate diagnostic, set APEX_RECOVERY_PROBE_WARM_RENDER=1 in graphical mode only. Before enabling the unchanged race scheduler, require three consecutive world draws with tick zero, and retain the setup and warmup duration, first/last warmup draw, first/last race draw and total elapsed from preparation to race end. A 30-second warmup bound and initial sporting/command hashes are mandatory. The same 95% gate applies to the race window, which must have exact draw-clock closure. Schema 1 and 2 cannot be compared as a pair. A warm result cannot establish cold-start performance or erase the previous failed coverage. Repeat balanced order before performance acceptance; physical GPU verification remains separate. No new workflow. Native and Python acceptance NOT_RUN for this increment. Rollback: unset the warm flag and use the original schema-1 probe at c6ae71aa0c6d5c6e98f673c036aa8dfbd3adba6b.

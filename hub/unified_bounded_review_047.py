@@ -37,8 +37,9 @@ def quantile(values,q):
 def validate(path,b):
     require(0<path.stat().st_size<=16000000,"probe size")
     p,file_sha=original.load(path)
-    require(p["kind"]=="APEX_UNIFIED_BOUNDED_PROBE_047" and p["schema"]==1 and p["expected_game_sha"]==GAME and p["full_race"] is False,"probe identity")
+    require(p["kind"]=="APEX_UNIFIED_BOUNDED_PROBE_047" and p["schema"] in (1,2) and p["expected_game_sha"]==GAME and p["full_race"] is False,"probe identity")
     require(p["variant"] in ("control","segmented") and p["mode"] in ("headless","render") and p["limit"] in (640,3000),"mode")
+    require(p["schema"]==1 or p["mode"]=="render","warm render mode")
     require(p["geometry_sha256"]==PROFILE and p["godot_hash"].startswith("ed1daf0bf"),"runtime/profile")
     require(all(p[k]==b[k] for k in ("track","laps","seed","fixture","speed_requested","initial_hash","command_hash")),"input equivalence")
     n=p["ticks"]
@@ -74,6 +75,13 @@ def validate(path,b):
         require(original.integer(p["zero_tick_draws"],0,len(frames)+1) and p["zero_tick_draws"]==zero and p["world_draw_frames"]==len(frames)+1==p["sync_checked"]+zero,"render handoff coverage")
         total=sum(row[0] for row in frames)
         require(.95*p["elapsed_usec"]<=total<=p["elapsed_usec"] and previous>=n-16,"render interval coverage")
+        if p["schema"]==2:
+            w=p["warm_render"]
+            require(original.integer(w["setup_usec"],0,300000000) and original.integer(w["warmup_usec"],1,30000000) and original.integer(w["warmup_draws"],3,500000),"warm preparation")
+            require(original.integer(w["warmup_first_draw_usec"],0,w["warmup_usec"]) and original.integer(w["warmup_last_draw_usec"],w["warmup_first_draw_usec"],w["warmup_usec"]),"warm draw bounds")
+            require(original.integer(w["first_draw_usec"],0,p["elapsed_usec"]) and original.integer(w["last_draw_usec"],w["first_draw_usec"],p["elapsed_usec"]) and w["last_draw_usec"]-w["first_draw_usec"]==total,"draw clock closure")
+            require(original.integer(w["prepare_to_end_usec"],w["setup_usec"]+w["warmup_usec"]+p["elapsed_usec"],600100000),"preparation wall clock")
+            out.update(warm_render=w,uncovered_start_usec=w["first_draw_usec"],uncovered_end_usec=p["elapsed_usec"]-w["last_draw_usec"])
         ms=[row[0]/1000 for row in frames]
         out.update(fps=1000*len(ms)/sum(ms),p50_ms=quantile(ms,.5),p95_ms=quantile(ms,.95),p99_ms=quantile(ms,.99),max_ms=max(ms),frame_coverage=total/p["elapsed_usec"],zero_tick_draws=zero)
     else:
@@ -91,7 +99,7 @@ def main():
         c,cm=validate(a.control,b)
         s,sm=validate(a.segmented,b)
         require(c["variant"]=="control" and s["variant"]=="segmented","pair order")
-        require(all(c[k]==s[k] for k in ("mode","limit","display","renderer","adapter","vendor","viewport","world_viewport","godot_hash")),"pair configuration")
+        require(all(c[k]==s[k] for k in ("schema","mode","limit","display","renderer","adapter","vendor","viewport","world_viewport","godot_hash")),"pair configuration")
         same_ticks=c["ticks"]==s["ticks"]
         same_archive=c["archive_sha256"]==s["archive_sha256"] if same_ticks else None
         passed=cm["sporting"]==sm["sporting"]=="PASS" and same_archive is not False

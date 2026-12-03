@@ -24,6 +24,12 @@ var world_draw_frames: int = 0
 var zero_tick_draws: int = 0
 var process_start_ticks: int = -1
 var race_start_uptime_ms: int = -1
+# Separate explicit warm-render experiment; original cold window remains unchanged.
+var warming := false
+var warmup_draws: int = 0
+var warmup_first_usec: int = -1
+var warmup_last_usec: int = -1
+var first_race_draw_usec: int = -1
 
 func proc_start_ticks() -> int:
 	var file := FileAccess.open("/proc/self/stat",FileAccess.READ)
@@ -81,6 +87,15 @@ func fail(reason: String) -> void:
 	quit(2)
 
 func post_draw() -> void:
+	if warming:
+		if host.replay_session.tick == 0 and host.world_viewport.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE,Viewport.RENDER_INFO_DRAW_CALLS_IN_FRAME)>0:
+			var sample_usec := Time.get_ticks_usec()
+			if warmup_first_usec < 0: warmup_first_usec=sample_usec
+			warmup_last_usec=sample_usec
+			warmup_draws+=1
+		else:
+			warmup_draws=0
+		return
 	if not active: return
 	var now := Time.get_ticks_usec()
 	var tick: int = host.replay_session.tick
@@ -89,7 +104,9 @@ func post_draw() -> void:
 	if host.world_viewport.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE,Viewport.RENDER_INFO_DRAW_CALLS_IN_FRAME)>0:
 		world_draw_frames+=1
 	if now>=next_memory_usec: memory_sample(now)
-	if first_tick < 0: first_tick = tick
+	if first_tick < 0:
+		first_tick = tick
+		first_race_draw_usec=now
 	if previous_usec > 0:
 		if frame_rows.size() >= MAX_FRAMES:
 			overflow = true
@@ -106,6 +123,10 @@ func run() -> void:
 	if mode not in ["headless","render"] or variant not in ["control","segmented"] or limit_text not in ["640","3000"] or OS.get_environment("APEX_RECOVERY_PROBE_APPROVED")!="1":
 		fail("explicit bounded probe mode, variant, ticks and approval required")
 		return
+	var warm_requested := OS.get_environment("APEX_RECOVERY_PROBE_WARM_RENDER") == "1"
+	if warm_requested and mode!="render":
+		fail("warm render requires graphical mode")
+		return
 	var limit: int=int(limit_text)
 	render=mode=="render"
 	if render == (DisplayServer.get_name().to_lower() == "headless") or FileAccess.file_exists(OUTPUT):
@@ -115,6 +136,7 @@ func run() -> void:
 	if int(version.major)!=4 or int(version.minor)!=7 or int(version.patch)!=2 or not str(version.hash).begins_with("ed1daf0bf"):
 		fail("Godot 4.7.2 required")
 		return
+	var prepare_start_usec := Time.get_ticks_usec()
 	host = load("res://scenes/main.tscn").instantiate()
 	root.add_child(host)
 	for i in range(5): await process_frame
@@ -158,6 +180,23 @@ func run() -> void:
 		fail("3D or exact viewport unavailable")
 		return
 	if render: RenderingServer.frame_post_draw.connect(post_draw)
+	var warmup_start_usec: int=0
+	var warmup_end_usec: int=0
+	if warm_requested:
+		host.set_process(false)
+		warmup_start_usec=Time.get_ticks_usec()
+		warming=true
+		while warmup_draws<3:
+			await process_frame
+			if Time.get_ticks_usec()-warmup_start_usec>30000000 or session.tick!=0 or host.replay_session!=session or root.size!=Vector2i(1920,1080) or host.render_mode!=1 or not host.world_container.is_visible_in_tree():
+				warming=false
+				fail("warm render preparation failed")
+				return
+		warming=false
+		warmup_end_usec=Time.get_ticks_usec()
+		if session.tick!=0 or Codec.sporting_hash(host.race,session.policy)!=initial_hash or JSON.stringify(session.commands).sha256_text()!=command_hash:
+			fail("warm render changed initial state")
+			return
 	process_start_ticks=proc_start_ticks()
 	race_start_uptime_ms=uptime_ms()
 	var start := Time.get_ticks_usec()
@@ -254,6 +293,9 @@ func run() -> void:
 					return
 				seek_rows.append([target,Time.get_ticks_usec()-seek_start])
 			var report: Dictionary={"schema":1,"kind":"APEX_UNIFIED_BOUNDED_PROBE_047","expected_game_sha":"38785ffcade8a81d685309fd0f8ab0cff437136a","mode":mode,"variant":variant,"limit":limit,"ticks":session.tick,"track":"ITA","laps":53,"seed":660,"fixture":"stock_ui_v1","speed_requested":32,"initial_hash":initial_hash,"command_hash":command_hash,"geometry_sha256":profile_digest,"hashes":Array(session.hashes),"elapsed_usec":elapsed,"frames":frame_rows,"first_draw_tick":first_tick,"anchors":anchors,"compressed_payload_bytes":packed_bytes,"segmented_checkpoints":segmented_count,"archive_sha256":archive_digest,"archive_export_usec":archive_us,"seek_rows":seek_rows,"godot_hash":str(version.hash),"display":DisplayServer.get_name(),"renderer":RenderingServer.get_current_rendering_method(),"adapter":RenderingServer.get_video_adapter_name(),"vendor":RenderingServer.get_video_adapter_vendor(),"viewport":[root.size.x,root.size.y],"world_viewport":[host.world_viewport.size.x,host.world_viewport.size.y],"memory_samples":memory_samples,"pid":OS.get_process_id(),"start_ticks":process_start_ticks,"start_uptime_ms":race_start_uptime_ms,"end_uptime_ms":end_uptime_ms,"zero_tick_draws":zero_tick_draws,"sync_checked":sync_checked,"sync_mismatches":sync_mismatches,"world_draw_frames":world_draw_frames,"full_race":false,"physical_gpu_independently_verified":false}
+			if warm_requested:
+				report["schema"]=2
+				report["warm_render"]={"setup_usec":warmup_start_usec-prepare_start_usec,"warmup_usec":warmup_end_usec-warmup_start_usec,"warmup_draws":warmup_draws,"warmup_first_draw_usec":warmup_first_usec-warmup_start_usec,"warmup_last_draw_usec":warmup_last_usec-warmup_start_usec,"first_draw_usec":first_race_draw_usec-start,"last_draw_usec":previous_usec-start,"prepare_to_end_usec":start+elapsed-prepare_start_usec}
 			var out:=FileAccess.open(OUTPUT,FileAccess.WRITE)
 			if out==null:
 				fail("report write")
