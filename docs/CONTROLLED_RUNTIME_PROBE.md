@@ -29,3 +29,7 @@ Full Hub suite and hosted CI NOT_RUN; no native engine execution or cgroup deleg
 - https://docs.kernel.org/admin-guide/cgroup-v2.html
 - https://www.sqlite.org/atomiccommit.html
 - https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html
+
+## Corrective candidate — supervisor death
+
+Original candidate failed a real SIGKILL-supervisor regression: heartbeat grew from 13 to 23 bytes after parent death. Linux PR_SET_PDEATHSIG now signals the fixed worker, which kills its own dedicated process group; verify expected parent PID after registration to close launch race. The same regression and all prior tests passed locally (14/14, Python 3.13.5, 9.968 s). Recovery remains INCONCLUSIVE without replay. No claim of aggregate isolation or arbitrary escaped-child cleanup. Full Hub CI still NOT_RUN; no cost authorization or merge. Revert this corrective commit to roll back.

@@ -16,7 +16,17 @@ import uuid
 MODES = ("ok", "exit", "wall", "output", "memory", "cpu", "descendant")
 CAP = 65536
 WORKER = r"""
-import os, resource, signal, subprocess, sys, time
+import ctypes, os, resource, signal, subprocess, sys, time
+# Linux parent-death notification; check expected parent after registration
+# to close the launch race. Only this probe's dedicated session is killed.
+def parent_lost(*_):
+    os.killpg(os.getpgrp(), signal.SIGKILL)
+signal.signal(signal.SIGTERM, parent_lost)
+libc = ctypes.CDLL(None, use_errno=True)
+if libc.prctl(1, signal.SIGTERM, 0, 0, 0) != 0:
+    sys.exit(74)
+if os.getppid() != int(sys.argv[2]):
+    parent_lost()
 resource.setrlimit(resource.RLIMIT_AS, (128*1048576,)*2)
 resource.setrlimit(resource.RLIMIT_CPU, (1,2))
 resource.setrlimit(resource.RLIMIT_FSIZE, (65536,)*2)
@@ -109,7 +119,7 @@ def observe(case, mode, wall):
     deadline = time.monotonic()+wall
     timed = False
     with (case/"worker.log").open("xb") as log:
-        p = subprocess.Popen([sys.executable,"-I","-S","-B","-c",WORKER,mode],
+        p = subprocess.Popen([sys.executable,"-I","-S","-B","-c",WORKER,mode,str(os.getpid())],
                              cwd=case,env={"PATH":os.defpath,"LANG":"C","HOME":str(case),
                                            "TMPDIR":str(case)},stdin=subprocess.DEVNULL,
                              stdout=log,stderr=subprocess.STDOUT,start_new_session=True)

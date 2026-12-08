@@ -57,6 +57,36 @@ class Tests(unittest.TestCase):
         time.sleep(.2)
         self.assertEqual(p.stat().st_size,before)
 
+    def test_supervisor_death_with_descendant(self):
+        cmd = [sys.executable, "-S", "-B", "-m", "hub.features.runtime_probe",
+               "--trusted-local", "probe", str(self.root), "descendant", "--wall", "4"]
+        parent = subprocess.Popen(cmd, cwd=ROOT, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL)
+        try:
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                paths = list(self.root.glob("runtime-*/heartbeat"))
+                if paths and paths[0].stat().st_size >= 3:
+                    break
+                time.sleep(.02)
+            else:
+                self.fail("descendant never became active")
+            heartbeat = paths[0]
+            parent.kill()
+            parent.wait(timeout=2)
+            time.sleep(.3)
+            before = heartbeat.stat().st_size
+            time.sleep(.3)
+            self.assertEqual(heartbeat.stat().st_size, before,
+                             "descendant continued after supervisor death")
+            self.assertEqual(m.recover(heartbeat.parent)["state"], "INCONCLUSIVE")
+        finally:
+            if parent.poll() is None:
+                parent.kill()
+                parent.wait(timeout=2)
+            # Fixed original fixture has its own bounded alarm; no unrelated process killed.
+            time.sleep(5.1)
+
     def test_invalid(self):
         for mode,wall in (("shell",2),("ok",True),("ok",5)):
             with self.assertRaises(ValueError):
