@@ -49,7 +49,11 @@ def read_trace(path):
 def inspect(raw, exit_code):
     require(type(exit_code) is int and exit_code == 0, "host exit not successful")
     require(type(raw) is bytes and 0 < len(raw) <= MAX_TRACE, "invalid trace size")
-    lines = raw.decode("utf-8").splitlines()
+    # JSONL records are separated by LF (CRLF is JSON whitespace).
+    # Unicode separators within a JSON string are data, not framing.
+    lines = raw.decode("utf-8").split("\n")
+    if lines[-1] == "":
+        lines.pop()
     require(0 < len(lines) <= MAX_EVENTS, "event count exceeds limit")
     state, active, finished, last = "new", {}, set(), None
     count = 0
