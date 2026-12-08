@@ -1,0 +1,42 @@
+name: ACE 06.5 open model CPU pilot
+on:
+  push:
+    branches: ['experiment/ace-06-5-open-model-pilot']
+permissions:
+  contents: read
+jobs:
+  pilot:
+    if: github.repository == 'Jugadru/Jugadru-APEX-Lab-Hub'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify public standard hosted environment
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = Linux
+          test "$(id -u)" != 0
+          python3 -B -c 'import ast,pathlib; ast.parse(pathlib.Path("tools/ace_open_model_pilot.py").read_text())'
+      - name: Download and verify public pinned binary and weights
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/ace-open-pilot"
+          mkdir -m 700 "$D"
+          curl --fail --location --max-time 90 --proto '=https' -o "$D/llama.tar.gz" https://github.com/ggml-org/llama.cpp/releases/download/b7235/llama-b7235-bin-ubuntu-x64.tar.gz
+          echo "092e5b868a6f535877c85aa0f542cdb0189cfd1e74064ed3b08c42659cffda4b  $D/llama.tar.gz" | sha256sum -c -
+          curl --fail --location --max-time 120 --proto '=https' -o "$D/model.gguf" https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF/resolve/main/qwen2.5-coder-0.5b-instruct-q4_k_m.gguf
+          echo "1d9614638d18024d0fbb36575a15f1302a3adf044df10345688ec4f6e1c4ff32  $D/model.gguf" | sha256sum -c -
+          mkdir "$D/bin"
+          tar -xzf "$D/llama.tar.gz" --no-same-owner --no-same-permissions -C "$D/bin"
+      - name: Execute two real isolated CPU inference cases
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          D="$RUNNER_TEMP/ace-open-pilot"
+          mapfile -t bins < <(find "$D/bin" -type f -name llama-server)
+          test "${#bins[@]}" -eq 1
+          test -x "${bins[0]}"
+          sudo systemd-run --wait --pipe --collect --quiet --unit=apex-ace065-open-pilot --property=User="$(id -un)" --property=WorkingDirectory="$GITHUB_WORKSPACE" --property=PrivateNetwork=yes --property=NoNewPrivileges=yes --property=ProtectControlGroups=yes --property=MemoryMax=3G --property=MemorySwapMax=0 --property=CPUQuota=200% --property=TasksMax=64 --property=RuntimeMaxSec=90 --property=KillMode=control-group --property=UMask=0077 /usr/bin/env -i PATH=/usr/bin:/bin HOME="$D" /usr/bin/python3 -B tools/ace_open_model_pilot.py "${bins[0]}" "$D/model.gguf" "$D"
