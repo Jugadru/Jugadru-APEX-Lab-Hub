@@ -34,3 +34,6 @@ Official SDK not installed; no installation or API calls. SDK/Codex/ChatGPT host
 - https://github.com/modelcontextprotocol/python-sdk and https://ts.sdk.modelcontextprotocol.io/
 - https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt (custom MCP on Business and Enterprise/Edu web; Plus direct custom access not assumed)
 - https://developers.openai.com/learn/docs-mcp (Codex host supports MCP; no connection demonstrated)
+
+## Corrective initialized notification
+The pinned 2025-06-18 schema permits notification _meta: https://modelcontextprotocol.io/specification/2025-06-18/schema . Original exact server failed one real stdio regression when initialized carried valid metadata. Accept only absent/empty params or object-valued _meta, discard metadata, keep the existing restricted profile and reject extra keys or malformed params. Four directed subprocess tests PASS after the correction (0.454 s, Python 3.13.5); local harness used an import-only Foundation stub because these tests do not invoke Foundation. Full original suite, actual Foundation integration on this SHA, official SDK/Codex and hosted CI remain NOT_RUN. No private data, merge or execution authority.

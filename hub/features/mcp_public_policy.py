@@ -106,7 +106,9 @@ def serve(reader, writer):
             continue
         method, params = v["method"], v.get("params", {})
         if "id" not in v:
-            if method == "notifications/initialized" and phase == "INITIALIZED" and params == {}:
+            if (method == "notifications/initialized" and phase == "INITIALIZED"
+                    and type(params) is dict and not (set(params)-{"_meta"})
+                    and type(params.get("_meta", {})) is dict):
                 phase = "READY"
             continue
         rid = v["id"]
