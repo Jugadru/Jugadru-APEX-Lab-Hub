@@ -1,0 +1,67 @@
+name: ACE 06.2 external capability probes
+on:
+  push:
+    branches: ['feature/ace-06-2-external-validation']
+permissions:
+  contents: read
+jobs:
+  external:
+    if: github.repository == 'Jugadru/Jugadru-APEX-Lab-Hub'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify hosted disposable runner
+        run: |
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = Linux
+          test "$(id -u)" != 0
+          python3 -B -c 'import ast,pathlib; ast.parse(pathlib.Path("tools/ace_external_probe.py").read_text())'
+      - name: Install pinned official SDK in disposable venv
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/ace-sdk"
+          P="$RUNNER_TEMP/ace-sdk/bin/python"
+          "$P" -m pip --isolated download --no-deps --only-binary=:all: --index-url https://pypi.org/simple --dest "$RUNNER_TEMP" mcp==1.29.1
+          echo "b6310eeb59153300c4ab8b9aec4c52f4819a2d6a8e429eb43d908bed7c783648  $RUNNER_TEMP/mcp-1.29.1-py3-none-any.whl" | sha256sum -c -
+          "$P" -m pip --isolated install --only-binary=:all: --index-url https://pypi.org/simple "$RUNNER_TEMP/mcp-1.29.1-py3-none-any.whl"
+          "$P" -m pip freeze
+      - name: Real official SDK stdio interoperability (network disabled)
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          sudo systemd-run --wait --pipe --collect --quiet --unit=apex-ace062-sdk --property=User="$(id -un)" --property=WorkingDirectory="$GITHUB_WORKSPACE" --property=PrivateNetwork=yes --property=NoNewPrivileges=yes --property=MemoryMax=512M --property=TasksMax=64 --property=RuntimeMaxSec=70 --property=KillMode=control-group /usr/bin/env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" "$RUNNER_TEMP/ace-sdk/bin/python" -B tools/ace_external_probe.py sdk
+      - name: Retrieve pinned official Codex executable
+        if: always() && !cancelled()
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          curl --fail --location --max-time 120 --proto '=https' -o "$RUNNER_TEMP/codex.tar.gz" https://github.com/openai/codex/releases/download/rust-v0.169.0/codex-x86_64-unknown-linux-musl.tar.gz
+          echo "9af4d751fce183faedea629437d5252dbf458eeb04130cf4f97be844621ea985  $RUNNER_TEMP/codex.tar.gz" | sha256sum -c -
+          python3 - <<'PY'
+          import os, pathlib, shutil, tarfile
+          p=pathlib.Path(os.environ["RUNNER_TEMP"])
+          with tarfile.open(p/"codex.tar.gz","r:gz") as z:
+              members=z.getmembers()
+              assert len(members)==1 and members[0].isfile()
+              assert pathlib.PurePosixPath(members[0].name).name=="codex-x86_64-unknown-linux-musl"
+              with z.extractfile(members[0]) as f, (p/"ace-codex").open("xb") as out:
+                  shutil.copyfileobj(f,out)
+          (p/"ace-codex").chmod(0o700)
+          PY
+      - name: Real Codex App Server MCP discovery (no authentication or model)
+        if: always() && !cancelled()
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test -x "$RUNNER_TEMP/ace-codex"
+          sudo systemd-run --wait --pipe --collect --quiet --unit=apex-ace062-codex --property=User="$(id -un)" --property=WorkingDirectory="$GITHUB_WORKSPACE" --property=PrivateNetwork=yes --property=NoNewPrivileges=yes --property=MemoryMax=1G --property=TasksMax=128 --property=RuntimeMaxSec=80 --property=KillMode=control-group /usr/bin/env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" /usr/bin/python3 -B tools/ace_external_probe.py codex --binary "$RUNNER_TEMP/ace-codex"
+      - name: Aggregate cgroup CPU memory PID and network enforcement
+        if: always() && !cancelled()
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          sudo systemd-run --wait --pipe --collect --quiet --unit=apex-ace062-aggregate --property=User="$(id -un)" --property=WorkingDirectory="$GITHUB_WORKSPACE" --property=PrivateNetwork=yes --property=NoNewPrivileges=yes --property=MemoryMax=160M --property=MemorySwapMax=0 --property=CPUQuota=100% --property=TasksMax=16 --property=OOMPolicy=continue --property=RuntimeMaxSec=25 --property=KillMode=control-group /usr/bin/env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" /usr/bin/python3 -B tools/ace_external_probe.py aggregate
