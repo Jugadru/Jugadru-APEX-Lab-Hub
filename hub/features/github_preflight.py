@@ -60,9 +60,9 @@ def observe(reader, base, head, branch, reviewed_paths, pr=None):
     oid(base); oid(head)
     require(base != head and type(branch) is str and BRANCH.fullmatch(branch),
             "isolated feature branch required")
-    require(type(reviewed_paths) is list and 0 < len(reviewed_paths) <= 64
-            and all(type(p) is str and p for p in reviewed_paths)
-            and len(set(reviewed_paths)) == len(reviewed_paths), "invalid reviewed paths")
+    # Use the same protected-path policy on every entrypoint, not only draft wrappers.
+    from ..development import scope
+    reviewed_paths = scope(reviewed_paths)
     require(ref(reader, "main") == base and ref(reader, branch) == head, "stale refs")
     relation = reader("/compare/" + base + "..." + head)
     require(relation["base_commit"]["sha"] == base and

@@ -15,3 +15,7 @@ Python 3.13.5, real local Git, disposable repos. First 14 tests: six failures an
 Test command: python3 -m unittest discover -s tests -p test_feature_github_preflight.py -v
 Tested Git blobs: source 7cc6373fcd301d0404c82383f608f3e4775b3617, tests 2d87ea5fcbda2e371d7852e7a17155f4e86b923b.
 No paid resources authorized. Draft with [skip ci] to avoid uncertain artifact/storage quota; CI required and NOT_RUN, no merge. ACE.01/02/03/06 still open. No AKA/CDC authority. Rollback close draft or revert additive files.
+
+## Corrective scope policy
+
+Direct observe now delegates to Development.scope before any API reads, not only through the draft wrapper. Regression reproduced six invalid/protected path subcase failures on original exact source, then two new tests PASS with six negative subcases and one positive control. Local harness used a reconstructed scope-function/constant extract of integrated Development, not the complete module or Hub checkout; full integration and existing 16-test regression remain NOT_RUN for this corrective SHA. Published tests import the actual integrated module in CI. No authorization, CI or merge implied.
