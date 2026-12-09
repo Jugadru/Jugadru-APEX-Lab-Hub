@@ -1,0 +1,55 @@
+name: ACE 06.6.6 logical generalization
+on:
+  push:
+    branches: ['feature/ace-06-6-6-logical-generalization']
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: github.repository == 'Jugadru/Jugadru-APEX-Lab-Hub' && !github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        repeat: ['1', '2', '3', 'novel', 'extra']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify runner and run all seven experimental suites
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = Linux
+          test "$(id -u)" != 0
+          python3 -S -B -m unittest discover -s tools -p test_ace_agent_pilot.py -v
+          python3 -S -B -m unittest discover -s tools -p test_ace_tool_recovery.py -v
+          python3 -S -B -m unittest discover -s tools -p test_ace_stateful_recovery.py -v
+          python3 -S -B -m unittest discover -s tools -p test_ace_neurosymbolic.py -v
+          python3 -S -B -m unittest discover -s tools -p test_ace_evidence_semantics.py -v
+          python3 -S -B -m unittest discover -s tools -p test_ace_provenance_recovery.py -v
+          python3 -S -B -m unittest discover -s tools -p test_ace_logical_generalization.py -v
+      - name: Download and verify pinned public 3B weights and binary
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/ace-paired"
+          mkdir -m 700 "$D"
+          curl --fail --location --max-time 90 --proto '=https' -o "$D/llama.tar.gz" https://github.com/ggml-org/llama.cpp/releases/download/b7235/llama-b7235-bin-ubuntu-x64.tar.gz
+          echo "092e5b868a6f535877c85aa0f542cdb0189cfd1e74064ed3b08c42659cffda4b  $D/llama.tar.gz" | sha256sum -c -
+          curl --fail --location --max-time 180 --proto '=https' -o "$D/model.gguf" https://huggingface.co/Qwen/Qwen2.5-Coder-3B-Instruct-GGUF/resolve/main/qwen2.5-coder-3b-instruct-q4_k_m.gguf
+          echo "724fb256bec1ff062b2f65e4569e871ad2e95ab2a3989723d1769c54294730b7  $D/model.gguf" | sha256sum -c -
+          mkdir "$D/bin"
+          tar -xzf "$D/llama.tar.gz" --no-same-owner --no-same-permissions -C "$D/bin"
+      - name: Execute 16 independent episodes and score both gates
+        env:
+          REPEAT: ${{ matrix.repeat }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          D="$RUNNER_TEMP/ace-paired"
+          mapfile -t bins < <(find "$D/bin" -type f -name llama-server)
+          test "${#bins[@]}" -eq 1
+          test -x "${bins[0]}"
+          sudo systemd-run --wait --pipe --collect --quiet --unit=apex-ace0666-logic --property=User="$(id -un)" --property=WorkingDirectory="$GITHUB_WORKSPACE" --property=PrivateNetwork=yes --property=NoNewPrivileges=yes --property=ProtectControlGroups=yes --property=MemoryMax=5G --property=MemorySwapMax=0 --property=CPUQuota=200% --property=TasksMax=64 --property=RuntimeMaxSec=420 --property=KillMode=control-group --property=UMask=0077 /usr/bin/env -i PATH=/usr/bin:/bin HOME="$D" /usr/bin/python3 -B tools/ace_logical_generalization.py "$REPEAT" "${bins[0]}" "$D/model.gguf" "$D"
