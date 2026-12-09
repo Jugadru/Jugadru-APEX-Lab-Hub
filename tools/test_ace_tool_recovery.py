@@ -1,10 +1,18 @@
 import unittest
-from ace_tool_recovery import parse_plan,parse_native,evaluate,summarize,trial_list,CASES
+from ace_tool_recovery import parse_plan,parse_native,evaluate,summarize,trial_list,CASES,PLAN
 
 def native(name="inspect",args="{}",finish="tool_calls"):
     return {"choices":[{"finish_reason":finish,"message":{"tool_calls":[{"id":"call_1","type":"function","function":{"name":name,"arguments":args}}]}}]}
 
 class Tests(unittest.TestCase):
+    def test_grammar_escapes(self):
+        # Python must preserve the escaped quote characters for the GBNF parser.
+        self.assertIn(r'\"plan\"', PLAN)
+        self.assertIn(r'\"action\"', PLAN)
+        for word in ("gather","decide","inspect","allow","block","unknown"):
+            self.assertIn(r'\"'+word+r'\"', PLAN)
+        self.assertEqual(len(PLAN.splitlines()),3)
+
     def test_plan(self):
         self.assertEqual(parse_plan('{"plan":"gather","action":"inspect"}'),"inspect")
         for raw in ('{"plan":"decide","action":"inspect"}','{"plan":"gather","action":"inspect","path":"/tmp"}','{"plan":"gather","action":"inspect","action":"allow"}','[]'):

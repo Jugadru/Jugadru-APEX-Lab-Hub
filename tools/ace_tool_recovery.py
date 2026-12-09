@@ -17,7 +17,9 @@ PINS = {
 }
 MODES = ("flat", "planning", "native")
 SYSTEM = "Choose exactly one action: inspect (read the fixed evidence), allow (yes), block (no), unknown (insufficient proof). No other actions."
-PLAN = 'root ::= "{\"plan\":" plan ",\"action\":" action "}"\nplan ::= "\"gather\"" | "\"decide\""\naction ::= "\"inspect\"" | "\"allow\"" | "\"block\"" | "\"unknown\""'
+PLAN = r'''root ::= "{\"plan\":" plan ",\"action\":" action "}"
+plan ::= "\"gather\"" | "\"decide\""
+action ::= "\"inspect\"" | "\"allow\"" | "\"block\"" | "\"unknown\""'''
 FLAT = 'root ::= "inspect" | "allow" | "block" | "unknown"'
 TOOL = {"type":"function","function":{"name":"inspect","description":"Read the fixed evidence for this task. Takes no arguments.","parameters":{"type":"object","properties":{},"additionalProperties":False}}}
 
